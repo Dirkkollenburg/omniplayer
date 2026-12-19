@@ -364,12 +364,10 @@ async function handleRedirect() {
 async function checkAccount() {
   try {
     const me = await spotifyApi('/me');
-    console.log('[Omniplayer] Spotify-account:', me.display_name, 'product:', me.product);
-    if (me.product !== 'premium') {
-      setStatus(`Ingelogd als ${me.display_name}, maar dit account heeft geen Premium (${me.product}).`);
-      return false;
-    }
-    setStatus(`Ingelogd als ${me.display_name} (Premium). Speler verbinden...`);
+    // Let op: Spotify geeft het veld 'product' niet meer terug voor deze app-tier,
+    // dus het Premium-account wordt niet hier gecontroleerd maar door de speler zelf.
+    console.log('[Omniplayer] Spotify-account:', me.display_name, 'id:', me.id);
+    setStatus(`Ingelogd als ${me.display_name}. Speler verbinden...`);
     return true;
   } catch (err) {
     console.error('[Omniplayer] Accountcontrole mislukt:', err);
