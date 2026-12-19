@@ -236,6 +236,34 @@ input:focus-visible {
 }
 .pad.playing .wave { filter: brightness(0); }
 
+/* Brede weergave: één golfvorm per fragment, onder elkaar */
+.waves-view {
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+.waves-view .pad {
+  min-height: 0;
+  padding: 12px 14px;
+  align-items: stretch;
+  justify-content: flex-start;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+  font-size: 15px;
+}
+.waves-view .pad .label {
+  align-self: flex-start;
+}
+.waves-view .pad .wave {
+  position: relative;
+  inset: auto;
+  height: 72px;
+  pointer-events: auto;
+  cursor: pointer;
+  border-radius: 4px;
+  background: rgba(10, 14, 20, 0.35);
+}
+
 /* Kleine schermen: categorieën worden een rij bovenaan */
 @media (max-width: 760px) {
   .layout { grid-template-columns: 1fr; }

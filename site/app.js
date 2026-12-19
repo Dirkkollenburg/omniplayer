@@ -149,8 +149,29 @@ function createClip(file) {
 
   button.addEventListener('click', () => toggleClip(clip));
   audio.addEventListener('play', () => setPlayingState(clip, true));
-  audio.addEventListener('pause', () => setPlayingState(clip, false));
-  audio.addEventListener('ended', () => setPlayingState(clip, false));
+  audio.addEventListener('pause', () => {
+    setPlayingState(clip, false);
+    drawWave(clip);
+  });
+  audio.addEventListener('ended', () => {
+    setPlayingState(clip, false);
+    drawWave(clip);
+  });
+
+  // Klik op de golfvorm (brede weergave) springt naar die plek
+  wave.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const duration = audio.duration;
+    if (!isFinite(duration) || duration <= 0) return;
+    const rect = wave.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    audio.currentTime = ratio * duration;
+    if (audio.paused) {
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      audio.play().catch((err) => showMessage(`Afspelen mislukt: ${err.message}`));
+    }
+    drawWave(clip);
+  });
   audio.addEventListener('error', () => {
     setPlayingState(clip, false);
     showMessage(`Kan "${name}" niet afspelen. Mogelijk wordt het formaat niet ondersteund.`);
@@ -229,6 +250,17 @@ function stopAll() {
 }
 
 stopAllBtn.addEventListener('click', stopAll);
+
+/* ---------- Weergave: knoppen of brede golfvormen ---------- */
+
+const viewToggle = document.getElementById('viewToggle');
+viewToggle.addEventListener('click', () => {
+  const on = !padsEl.classList.contains('waves-view');
+  padsEl.classList.toggle('waves-view', on);
+  viewToggle.setAttribute('aria-pressed', String(on));
+  viewToggle.textContent = on ? 'Knoppen' : 'Golfvormen';
+  allClips().forEach(drawWave);
+});
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') stopAll();
 });
@@ -285,8 +317,10 @@ function drawWave(clip) {
   if (!w || !h) return; // knop is nog niet zichtbaar
 
   const dpr = window.devicePixelRatio || 1;
-  canvas.width = w * dpr;
-  canvas.height = h * dpr;
+  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+  }
   const c = canvas.getContext('2d');
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
   c.clearRect(0, 0, w, h);
@@ -305,6 +339,14 @@ function drawWave(clip) {
     if (level < SILENCE_LEVEL) continue;
     const barHeight = Math.max(2, level * h * 0.9);
     c.fillRect(i * barWidth, mid - barHeight / 2, Math.max(1, barWidth - 0.5), barHeight);
+  }
+
+  // Afspeelstreep: alleen zichtbaar terwijl het fragment speelt
+  const duration = clip.audio.duration;
+  if (!clip.audio.paused && isFinite(duration) && duration > 0) {
+    const x = (clip.audio.currentTime / duration) * w;
+    c.fillStyle = '#ffffff';
+    c.fillRect(Math.min(x, w - 2), 0, 2, h);
   }
 }
 
@@ -326,6 +368,11 @@ function drawVisualizer() {
   c.clearRect(0, 0, w, h);
 
   if (analyser) analyser.getByteFrequencyData(freqData);
+
+  // Afspeelstreep van alle fragmenten die nu spelen
+  allClips().forEach((clip) => {
+    if (!clip.audio.paused) drawWave(clip);
+  });
 
   const bars = 48;
   const gap = 4;
