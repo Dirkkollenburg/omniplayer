@@ -20,19 +20,35 @@ Open `site/index.html` in je browser. Er is geen build-stap nodig.
 
 De Spotify-functie werkt alleen op de live URL, omdat de redirect URI in het Spotify-dashboard daarop is ingesteld. Het Client ID staat in `site/spotify.js`. Dat is bewust openbaar; er staan geen geheimen in de repository.
 
-## Aanpassen op een andere computer
+## Werken op meerdere pc's
+
+Controleer eerst op welke pc je zit:
+
+1. Bestaat de map `Documents\Omniplayer` al?
+   - **Nee:** clone de repository. Dat is de eerste keer op deze pc:
+
+     ```powershell
+     git clone https://github.com/Dirkkollenburg/omniplayer.git "$HOME\Documents\Omniplayer"
+     ```
+
+   - **Ja:** haal eerst de nieuwste versie op, anders loop je achter op de andere pc:
+
+     ```powershell
+     cd "$HOME\Documents\Omniplayer"
+     git pull
+     ```
+
+2. Controleer of Git je naam en e-mail kent. Zo niet, stel die in met `git config --global`.
+3. Begin pas met wijzigen nadat `git pull` klaar is.
+4. Ben je klaar, dan zet je je wijzigingen terug op GitHub (zie hieronder). Doe dat altijd op de pc waar je klaar bent, zodat de andere pc daarna met `git pull` de nieuwste versie krijgt.
 
 Je hebt nodig: Git en een GitHub-account met toegang tot deze repository.
 
-1. Haal de repository op:
+## Aanpassen op een andere computer
 
-   ```powershell
-   git clone https://github.com/Dirkkollenburg/omniplayer.git
-   ```
+1. Maak je wijzigingen in de map `site/`.
 
-2. Maak je wijzigingen in de map `site/`.
-
-3. Zet ze terug op GitHub:
+2. Zet ze terug op GitHub:
 
    ```powershell
    git add site
@@ -40,7 +56,7 @@ Je hebt nodig: Git en een GitHub-account met toegang tot deze repository.
    git push
    ```
 
-4. Netlify publiceert de nieuwe versie automatisch, meestal binnen een minuut of twee.
+3. Netlify publiceert de nieuwe versie automatisch, meestal binnen een minuut of twee.
 
 ## Publiceren op Netlify (eerste keer)
 
