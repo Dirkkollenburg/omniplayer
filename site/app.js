@@ -10,6 +10,7 @@ const emptyText = document.getElementById('emptyText');
 const messageEl = document.getElementById('message');
 const volumeEl = document.getElementById('volume');
 const stopAllBtn = document.getElementById('stopAll');
+const canvas = document.getElementById('visualizer');
 
 const SUPPORTED = /\.(mp3|wav|ogg|oga|flac|m4a|aac)$/i;
 
@@ -19,6 +20,27 @@ const state = {
   activeId: 1,
   categories: [{ id: 1, name: 'Algemeen', clips: [] }],
 };
+
+/* ---------- Geluidsgraph (Web Audio) ----------
+   Alle fragmenten -> analyser (voor de visualisatie) -> master-volume -> speakers.
+   Wordt pas aangemaakt bij het eerste fragment, omdat de browser dat pas toestaat na een klik. */
+let audioCtx = null;
+let analyser = null;
+let masterGain = null;
+let freqData = null;
+
+function ensureAudioGraph() {
+  if (audioCtx) return;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  audioCtx = new AudioCtx();
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 256;
+  masterGain = audioCtx.createGain();
+  masterGain.gain.value = Number(volumeEl.value);
+  analyser.connect(masterGain);
+  masterGain.connect(audioCtx.destination);
+  freqData = new Uint8Array(analyser.frequencyBinCount);
+}
 
 /* ---------- Hulpfuncties ---------- */
 
@@ -90,10 +112,15 @@ addCategoryBtn.addEventListener('click', () => {
 /* ---------- Fragmenten toevoegen ---------- */
 
 function createClip(file) {
+  ensureAudioGraph();
+
   const url = URL.createObjectURL(file);
   const audio = new Audio(url);
   audio.preload = 'auto';
-  audio.volume = Number(volumeEl.value);
+
+  // Elk fragment gaat via de analyser, zodat de visualisatie het geluid ziet
+  const source = audioCtx.createMediaElementSource(audio);
+  source.connect(analyser);
 
   const name = file.name.replace(/\.[^.]+$/, '');
   const button = document.createElement('button');
@@ -163,6 +190,9 @@ window.addEventListener('drop', (e) => e.preventDefault());
 /* ---------- Afspelen per fragment ---------- */
 
 function toggleClip(clip) {
+  // Browsers starten audio pas na een klik; dit houdt de geluidsgraph wakker
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+
   if (!clip.audio.paused) {
     clip.audio.pause();
     clip.audio.currentTime = 0;
@@ -200,10 +230,44 @@ clearCategoryBtn.addEventListener('click', () => {
 /* ---------- Volume (geldt voor alle fragmenten) ---------- */
 
 volumeEl.addEventListener('input', () => {
-  const level = Number(volumeEl.value);
-  allClips().forEach((clip) => {
-    clip.audio.volume = level;
-  });
+  if (masterGain) masterGain.gain.value = Number(volumeEl.value);
 });
+
+/* ---------- Geluidsvisualisatie ---------- */
+
+function resizeCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = canvas.clientWidth * dpr;
+  canvas.height = canvas.clientHeight * dpr;
+  canvas.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function drawVisualizer() {
+  requestAnimationFrame(drawVisualizer);
+
+  const c = canvas.getContext('2d');
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  c.clearRect(0, 0, w, h);
+
+  if (analyser) analyser.getByteFrequencyData(freqData);
+
+  const bars = 48;
+  const gap = 4;
+  const barWidth = (w - gap * (bars - 1)) / bars;
+  c.fillStyle = '#f5a623';
+
+  for (let i = 0; i < bars; i++) {
+    // Alleen het lagere deel van het spectrum: daar zit het meeste geluid
+    const index = Math.floor((i * 128 * 0.6) / bars); // analyser heeft 128 bins bij fftSize 256
+    const level = freqData ? freqData[index] / 255 : 0;
+    const barHeight = Math.max(3, level * h);
+    c.fillRect(i * (barWidth + gap), (h - barHeight) / 2, barWidth, barHeight);
+  }
+}
+
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+drawVisualizer();
 
 render();
