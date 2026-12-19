@@ -1,0 +1,10 @@
+[build]
+  # Pure statische site: geen build-stap nodig.
+  # Alleen de map "site" wordt gepubliceerd, zodat andere bestanden niet openbaar zijn.
+  publish = "site"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"

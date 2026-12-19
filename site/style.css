@@ -1,0 +1,225 @@
+/* Omniplayer: donkere jingleplayer-stijl, geïnspireerd op de foto.
+   Blauwgrijze knoppen, amberkleurige selectie, categorieën links. */
+
+:root {
+  --bg: #161d28;
+  --panel: #1e2735;
+  --pad: #3a4a60;
+  --pad-hover: #465a73;
+  --pad-line: #55677f;
+  --amber: #f5a623;
+  --amber-hover: #ffb844;
+  --text: #eef2f7;
+  --muted: #9aa8bb;
+  --focus: #7fd3ff;
+  --sans: Inter, Arial, Helvetica, sans-serif;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 15px;
+  color: var(--text);
+  background: var(--bg);
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+  color: var(--text);
+  border: 1px solid var(--pad-line);
+  background: var(--pad);
+  padding: 10px 14px;
+  border-radius: 6px;
+  transition: background-color 120ms ease;
+}
+button:hover { background: var(--pad-hover); }
+button:focus-visible,
+.dropzone:focus-visible,
+input:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Topbalk */
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 24px;
+  background: var(--panel);
+  border-bottom: 1px solid #0c1119;
+}
+.brand {
+  margin: 0;
+  font-weight: 700;
+  font-size: 18px;
+  letter-spacing: 0.01em;
+}
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.volume {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+.volume input { width: 160px; accent-color: var(--amber); }
+.stop {
+  background: #7a2b2b;
+  border-color: #963737;
+  font-weight: 600;
+}
+.stop:hover { background: #913434; }
+
+/* Indeling: categorieën links, raster rechts */
+.layout {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  min-height: calc(100vh - 62px);
+}
+
+.sidebar {
+  background: var(--panel);
+  padding: 16px;
+  border-right: 1px solid #0c1119;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.categories {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cat {
+  width: 100%;
+  text-align: left;
+  font-size: 17px;
+  font-weight: 600;
+  padding: 14px 16px;
+  background: var(--pad);
+}
+.cat.active {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: #1a1407;
+}
+.cat.active:hover { background: var(--amber-hover); }
+.add {
+  width: 100%;
+  background: transparent;
+  border-style: dashed;
+  color: var(--muted);
+  margin-top: auto;
+}
+
+/* Bord */
+.board {
+  padding: 20px 24px 40px;
+  min-width: 0;
+}
+.board-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.board-head h1 {
+  margin: 0;
+  font-size: 24px;
+}
+.board-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dropzone {
+  border: 2px dashed var(--pad-line);
+  border-radius: 8px;
+  padding: 14px;
+  text-align: center;
+  color: var(--muted);
+  cursor: pointer;
+  margin-bottom: 16px;
+}
+.dropzone:hover,
+.dropzone.over {
+  border-color: var(--amber);
+  color: var(--text);
+}
+
+#message {
+  color: var(--amber);
+  font-weight: 600;
+  min-height: 1.5em;
+  margin: 0 0 8px;
+}
+.muted { color: var(--muted); }
+
+/* Knoppenraster: één knop per fragment */
+.pads {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 8px;
+}
+.pad {
+  min-height: 84px;
+  padding: 12px;
+  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  font-size: 14px;
+  line-height: 1.25;
+  background: linear-gradient(#43556e, #34445a);
+  border-color: var(--pad-line);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.pad:hover { background: linear-gradient(#4b5f79, #3b4d65); }
+.pad.playing {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: #1a1407;
+}
+.pad.playing:hover { background: var(--amber-hover); }
+
+/* Kleine schermen: categorieën worden een rij bovenaan */
+@media (max-width: 760px) {
+  .layout { grid-template-columns: 1fr; }
+  .sidebar {
+    border-right: 0;
+    border-bottom: 1px solid #0c1119;
+    padding: 12px;
+  }
+  .categories {
+    flex-direction: row;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+  .cat { width: auto; white-space: nowrap; }
+  .add { margin-top: 0; }
+  .volume input { width: 110px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+}

@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Omniplayer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <p class="brand">Omniplayer</p>
+    <div class="top-actions">
+      <label class="volume">
+        <span>Volume</span>
+        <input id="volume" type="range" min="0" max="1" step="0.01" value="1">
+      </label>
+      <button id="stopAll" class="stop">Stop alles</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="Categorieën">
+      <ul id="categories" class="categories"></ul>
+      <button id="addCategory" class="add">+ Nieuwe categorie</button>
+    </aside>
+
+    <main class="board">
+      <div class="board-head">
+        <h1 id="categoryTitle">Algemeen</h1>
+        <div class="board-actions">
+          <button id="addFiles">Bestanden toevoegen</button>
+          <button id="clearCategory">Leegmaken</button>
+        </div>
+      </div>
+
+      <input id="fileInput" type="file" multiple hidden
+             accept="audio/*,.mp3,.wav,.ogg,.oga,.flac,.m4a,.aac">
+      <div id="dropzone" class="dropzone" tabindex="0">
+        Sleep audiobestanden hierheen
+      </div>
+      <p id="message" role="status"></p>
+
+      <div id="pads" class="pads" aria-label="Fragmenten"></div>
+      <p id="emptyText" class="muted">Deze categorie is leeg. Voeg bestanden toe om knoppen te maken.</p>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+# Lokale AI-instellingen en skills: niet in de repository
+.claude/
+
+# Systeembestanden
+.DS_Store
+Thumbs.db
+
+# Afhankelijkheden en builds (voor later, als die er komen)
+node_modules/
+dist/
+
+# Lokale omgeving en geheimen (Supabase-sleutels nooit committen)
+.env
+.env.*
