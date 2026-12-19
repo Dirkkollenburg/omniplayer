@@ -2,7 +2,7 @@
    Vereist Spotify Premium. Het Client ID mag in de frontend staan; geheimen horen hier niet. */
 
 // Vul hier het Client ID van je Spotify developer app in.
-const SPOTIFY_CLIENT_ID = 'PLAATS_HIER_JE_CLIENT_ID';
+const SPOTIFY_CLIENT_ID = '5e32b018d37d4a038e3db48067014ec9';
 
 const REDIRECT_URI = window.location.origin + window.location.pathname;
 const SCOPES = [
