@@ -17,9 +17,44 @@
         <span>Volume</span>
         <input id="volume" type="range" min="0" max="1" step="0.01" value="1">
       </label>
+      <button id="spotifyToggle" aria-expanded="false" aria-controls="panel-spotify">Spotify</button>
       <button id="stopAll" class="stop">Stop alles</button>
     </div>
   </header>
+
+  <section id="panel-spotify" class="spotify-panel" aria-label="Spotify" hidden>
+    <div class="sp-head">
+      <h2>Spotify-fragment</h2>
+      <p class="lead">Zoek een liedje en speel 30 seconden af vanaf het startpunt dat je kiest. Vereist Spotify Premium.</p>
+    </div>
+
+    <div class="sp-login">
+      <button id="spLogin" class="small">Inloggen met Spotify</button>
+      <p id="spStatus" role="status" class="muted"></p>
+    </div>
+
+    <div class="sp-search">
+      <label for="spSearch">Zoek een liedje</label>
+      <input id="spSearch" type="search" autocomplete="off" placeholder="Artiest of titel"
+             aria-controls="spResults" aria-expanded="false">
+      <ul id="spResults" class="sp-results" hidden></ul>
+    </div>
+
+    <div id="spSelected" class="sp-selected" hidden>
+      <img id="spCover" alt="" width="96" height="96">
+      <div class="sp-info">
+        <p id="spTitle" class="sp-title"></p>
+        <p id="spArtists" class="muted"></p>
+        <label for="spStart">Startpunt</label>
+        <input id="spStart" type="range" min="0" max="0" step="1" value="0">
+        <p id="spStartLabel" class="muted"></p>
+        <div class="sp-buttons">
+          <button id="spPlay" class="small">Speel 30 sec</button>
+          <button id="spStop" class="small">Stop</button>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <div class="layout">
     <aside class="sidebar" aria-label="Categorieën">
@@ -52,5 +87,7 @@
   </div>
 
   <script src="app.js"></script>
+  <script src="https://sdk.scdn.co/spotify-player.js"></script>
+  <script src="spotify.js"></script>
 </body>
 </html>

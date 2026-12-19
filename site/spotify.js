@@ -1,0 +1,363 @@
+/* Spotify-fragmenten: zoeken, inloggen en 30 seconden afspelen met de Spotify Web Playback SDK.
+   Vereist Spotify Premium. Het Client ID mag in de frontend staan; geheimen horen hier niet. */
+
+// Vul hier het Client ID van je Spotify developer app in.
+const SPOTIFY_CLIENT_ID = 'PLAATS_HIER_JE_CLIENT_ID';
+
+const REDIRECT_URI = window.location.origin + window.location.pathname;
+const SCOPES = [
+  'streaming',
+  'user-read-email',
+  'user-read-private',
+  'user-modify-playback-state',
+  'user-read-playback-state',
+].join(' ');
+const CLIP_MS = 30000;
+const TOKEN_KEY = 'omniplayer-spotify-token';
+const START_KEY = 'omniplayer-startpunten';
+const AUTH_URL = 'https://accounts.spotify.com/authorize';
+const TOKEN_URL = 'https://accounts.spotify.com/api/token';
+const API = 'https://api.spotify.com/v1';
+
+const spToggle = document.getElementById('spotifyToggle');
+const spPanel = document.getElementById('panel-spotify');
+const spLogin = document.getElementById('spLogin');
+const spStatus = document.getElementById('spStatus');
+const spSearch = document.getElementById('spSearch');
+const spResults = document.getElementById('spResults');
+const spSelected = document.getElementById('spSelected');
+const spCover = document.getElementById('spCover');
+const spTitle = document.getElementById('spTitle');
+const spArtists = document.getElementById('spArtists');
+const spStart = document.getElementById('spStart');
+const spStartLabel = document.getElementById('spStartLabel');
+const spPlay = document.getElementById('spPlay');
+const spStop = document.getElementById('spStop');
+
+let player = null;
+let deviceId = null;
+let sdkReady = false;
+let selected = null;
+let stopTimer = null;
+let searchTimer = null;
+let startPoints = JSON.parse(localStorage.getItem(START_KEY) || '{}');
+
+/* ---------- Hulpfuncties ---------- */
+
+function setStatus(text) {
+  spStatus.textContent = text;
+}
+
+function isConfigured() {
+  return SPOTIFY_CLIENT_ID && !SPOTIFY_CLIENT_ID.startsWith('PLAATS');
+}
+
+function fmt(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function isLoggedIn() {
+  return !!localStorage.getItem(TOKEN_KEY);
+}
+
+function updateLoginUI() {
+  spLogin.hidden = isLoggedIn();
+  if (!isConfigured()) {
+    setStatus('Vul eerst je Client ID in in spotify.js.');
+  } else if (!isLoggedIn()) {
+    setStatus('Log in met je Spotify Premium-account om te beginnen.');
+  } else if (!deviceId) {
+    setStatus('Verbinden met Spotify...');
+  }
+}
+
+/* ---------- Inloggen (PKCE, zonder geheim) ---------- */
+
+function base64url(bytes) {
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+async function sha256(text) {
+  const data = new TextEncoder().encode(text);
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+}
+
+async function login() {
+  const verifier = base64url(crypto.getRandomValues(new Uint8Array(64)));
+  sessionStorage.setItem('omniplayer-pkce', verifier);
+  const challenge = base64url(await sha256(verifier));
+  const params = new URLSearchParams({
+    client_id: SPOTIFY_CLIENT_ID,
+    response_type: 'code',
+    redirect_uri: REDIRECT_URI,
+    scope: SCOPES,
+    code_challenge_method: 'S256',
+    code_challenge: challenge,
+  });
+  window.location.href = `${AUTH_URL}?${params}`;
+}
+
+function saveToken(data, fallbackRefresh) {
+  localStorage.setItem(
+    TOKEN_KEY,
+    JSON.stringify({
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token || fallbackRefresh,
+      expiresAt: Date.now() + data.expires_in * 1000 - 60000,
+    })
+  );
+}
+
+async function exchangeCode(code) {
+  const verifier = sessionStorage.getItem('omniplayer-pkce');
+  const res = await fetch(TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: SPOTIFY_CLIENT_ID,
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: REDIRECT_URI,
+      code_verifier: verifier,
+    }),
+  });
+  if (!res.ok) throw new Error(`Inloggen mislukt (${res.status})`);
+  saveToken(await res.json(), null);
+  sessionStorage.removeItem('omniplayer-pkce');
+}
+
+async function getToken() {
+  const saved = JSON.parse(localStorage.getItem(TOKEN_KEY) || 'null');
+  if (!saved) throw new Error('Log eerst in bij Spotify.');
+  if (Date.now() < saved.expiresAt) return saved.accessToken;
+
+  const res = await fetch(TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: SPOTIFY_CLIENT_ID,
+      grant_type: 'refresh_token',
+      refresh_token: saved.refreshToken,
+    }),
+  });
+  if (!res.ok) {
+    localStorage.removeItem(TOKEN_KEY);
+    updateLoginUI();
+    throw new Error('Je Spotify-sessie is verlopen. Log opnieuw in.');
+  }
+  const data = await res.json();
+  saveToken(data, saved.refreshToken);
+  return data.access_token;
+}
+
+async function spotifyApi(path, options = {}) {
+  const token = await getToken();
+  const res = await fetch(`${API}${path}`, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+  });
+  if (res.status === 204) return null;
+  if (!res.ok) throw new Error(`Spotify-fout (${res.status})`);
+  return res.json();
+}
+
+/* ---------- Spotify-speler in de browser ---------- */
+
+function ensurePlayer() {
+  if (!sdkReady || player || !isLoggedIn() || !isConfigured()) return;
+
+  player = new Spotify.Player({
+    name: 'Omniplayer',
+    getOAuthToken: (cb) => {
+      getToken().then(cb).catch(() => cb(''));
+    },
+    volume: 0.8,
+  });
+
+  player.addListener('ready', ({ device_id }) => {
+    deviceId = device_id;
+    setStatus('Verbonden. Zoek een liedje om te beginnen.');
+  });
+  player.addListener('not_ready', () => {
+    deviceId = null;
+    setStatus('Speler is offline. Probeer het opnieuw.');
+  });
+  ['initialization_error', 'authentication_error', 'account_error', 'playback_error'].forEach(
+    (event) => {
+      player.addListener(event, ({ message }) => setStatus(message));
+    }
+  );
+
+  player.connect();
+}
+
+window.onSpotifyWebPlaybackSDKReady = () => {
+  sdkReady = true;
+  ensurePlayer();
+};
+
+/* ---------- Zoeken ---------- */
+
+function renderResults(tracks) {
+  spResults.innerHTML = '';
+  tracks.forEach((track) => {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.className = 'sp-result';
+
+    const img = document.createElement('img');
+    img.alt = '';
+    img.src = track.album.images?.[2]?.url || track.album.images?.[0]?.url || '';
+
+    const text = document.createElement('span');
+    const title = document.createElement('span');
+    title.className = 'r-title';
+    title.textContent = track.name;
+    const artist = document.createElement('span');
+    artist.className = 'r-artist';
+    artist.textContent = track.artists.map((a) => a.name).join(', ');
+    text.append(title, artist);
+
+    btn.append(img, text);
+    btn.addEventListener('click', () => selectTrack(track));
+    li.appendChild(btn);
+    spResults.appendChild(li);
+  });
+  spResults.hidden = tracks.length === 0;
+  spSearch.setAttribute('aria-expanded', String(tracks.length > 0));
+}
+
+spSearch.addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  const q = spSearch.value.trim();
+  if (q.length < 2) {
+    spResults.hidden = true;
+    return;
+  }
+  searchTimer = setTimeout(async () => {
+    try {
+      const data = await spotifyApi(
+        `/search?type=track&limit=8&q=${encodeURIComponent(q)}`
+      );
+      renderResults(data.tracks.items);
+    } catch (err) {
+      setStatus(err.message);
+    }
+  }, 300);
+});
+
+/* ---------- Liedje kiezen en startpunt ---------- */
+
+function startFor(track, maxStart) {
+  const saved = startPoints[track.id];
+  if (saved != null) return Math.min(saved, maxStart);
+  // Standaard: 30% van het liedje, meestal al voorbij de intro
+  return Math.min(Math.round((track.duration_ms / 1000) * 0.3), maxStart);
+}
+
+function updateStartLabel() {
+  const start = Number(spStart.value);
+  spStartLabel.textContent = `Start op ${fmt(start)}, speelt tot ${fmt(start + CLIP_MS / 1000)}. Het startpunt wordt onthouden.`;
+}
+
+function selectTrack(track) {
+  selected = track;
+  const maxStart = Math.max(0, Math.floor(track.duration_ms / 1000) - CLIP_MS / 1000);
+
+  spCover.src = track.album.images?.[1]?.url || track.album.images?.[0]?.url || '';
+  spTitle.textContent = track.name;
+  spArtists.textContent = track.artists.map((a) => a.name).join(', ');
+  spStart.max = maxStart;
+  spStart.value = startFor(track, maxStart);
+  updateStartLabel();
+
+  spSelected.hidden = false;
+  spResults.hidden = true;
+  spSearch.value = '';
+}
+
+spStart.addEventListener('input', updateStartLabel);
+spStart.addEventListener('change', () => {
+  if (!selected) return;
+  startPoints[selected.id] = Number(spStart.value);
+  localStorage.setItem(START_KEY, JSON.stringify(startPoints));
+});
+
+/* ---------- Afspelen en stoppen ---------- */
+
+async function playClip(track, startMs) {
+  if (!deviceId) throw new Error('Speler is nog niet verbonden. Wacht even.');
+  // Zet de speler op dit apparaat, zonder meteen te starten
+  await spotifyApi('/me/player', {
+    method: 'PUT',
+    body: JSON.stringify({ device_ids: [deviceId], play: false }),
+  });
+  await spotifyApi(`/me/player/play?device_id=${deviceId}`, {
+    method: 'PUT',
+    body: JSON.stringify({ uris: [track.uri], position_ms: startMs }),
+  });
+
+  clearTimeout(stopTimer);
+  stopTimer = setTimeout(stopClip, CLIP_MS);
+  setStatus(`Speelt "${track.name}" (30 seconden).`);
+}
+
+async function stopClip() {
+  clearTimeout(stopTimer);
+  if (!deviceId) return;
+  try {
+    await spotifyApi(`/me/player/pause?device_id=${deviceId}`, { method: 'PUT' });
+  } catch (err) {
+    setStatus(err.message);
+  }
+}
+
+spPlay.addEventListener('click', () => {
+  if (!selected) return;
+  playClip(selected, Number(spStart.value) * 1000).catch((err) => setStatus(err.message));
+});
+spStop.addEventListener('click', stopClip);
+
+/* ---------- Paneel tonen of verbergen ---------- */
+
+spToggle.addEventListener('click', () => {
+  spPanel.hidden = !spPanel.hidden;
+  spToggle.setAttribute('aria-expanded', String(!spPanel.hidden));
+});
+
+spLogin.addEventListener('click', () => {
+  if (!isConfigured()) return setStatus('Vul eerst je Client ID in in spotify.js.');
+  login().catch((err) => setStatus(err.message));
+});
+
+/* ---------- Start ---------- */
+
+async function handleRedirect() {
+  const params = new URLSearchParams(window.location.search);
+  if (params.has('error')) {
+    setStatus(`Inloggen geannuleerd: ${params.get('error')}`);
+  } else if (params.has('code')) {
+    try {
+      await exchangeCode(params.get('code'));
+    } catch (err) {
+      setStatus(err.message);
+    }
+  }
+  if (params.has('code') || params.has('error')) {
+    window.history.replaceState({}, '', window.location.pathname);
+    spPanel.hidden = false;
+    spToggle.setAttribute('aria-expanded', 'true');
+  }
+}
+
+handleRedirect().then(() => {
+  updateLoginUI();
+  ensurePlayer();
+});
