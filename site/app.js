@@ -28,6 +28,7 @@ let audioCtx = null;
 let analyser = null;
 let masterGain = null;
 let freqData = null;
+let activeClip = null; // laatst gestarte fragment, wordt groot getoond
 
 function ensureAudioGraph() {
   if (audioCtx) return;
@@ -148,7 +149,10 @@ function createClip(file) {
     .catch(() => {});
 
   button.addEventListener('click', () => toggleClip(clip));
-  audio.addEventListener('play', () => setPlayingState(clip, true));
+  audio.addEventListener('play', () => {
+    activeClip = clip;
+    setPlayingState(clip, true);
+  });
   audio.addEventListener('pause', () => {
     setPlayingState(clip, false);
     drawWave(clip);
@@ -310,8 +314,12 @@ function computePeaks(buffer, count) {
 }
 
 function drawWave(clip) {
-  if (!clip.peaks) return;
-  const canvas = clip.wave;
+  paintWave(clip.wave, clip, 'rgba(255, 255, 255, 0.6)');
+}
+
+// Tekent de golfvorm van een fragment op een willekeurig canvas
+function paintWave(canvas, clip, barColor) {
+  if (!clip || !clip.peaks) return;
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
   if (!w || !h) return; // knop is nog niet zichtbaar
@@ -333,7 +341,7 @@ function drawWave(clip) {
   c.fillStyle = 'rgba(255, 255, 255, 0.3)';
   c.fillRect(0, mid, w, 1);
 
-  c.fillStyle = 'rgba(255, 255, 255, 0.6)';
+  c.fillStyle = barColor;
   for (let i = 0; i < n; i++) {
     const level = clip.peaks[i];
     if (level < SILENCE_LEVEL) continue;
@@ -365,31 +373,8 @@ function resizeCanvas() {
 
 function drawVisualizer() {
   requestAnimationFrame(drawVisualizer);
-
-  const c = canvas.getContext('2d');
-  const w = canvas.clientWidth;
-  const h = canvas.clientHeight;
-  c.clearRect(0, 0, w, h);
-
-  if (analyser) analyser.getByteFrequencyData(freqData);
-
-  // Afspeelstreep van alle fragmenten die nu spelen
-  allClips().forEach((clip) => {
-    if (!clip.audio.paused) drawWave(clip);
-  });
-
-  const bars = 48;
-  const gap = 4;
-  const barWidth = (w - gap * (bars - 1)) / bars;
-  c.fillStyle = '#f5a623';
-
-  for (let i = 0; i < bars; i++) {
-    // Alleen het lagere deel van het spectrum: daar zit het meeste geluid
-    const index = Math.floor((i * 128 * 0.6) / bars); // analyser heeft 128 bins bij fftSize 256
-    const level = freqData ? freqData[index] / 255 : 0;
-    const barHeight = Math.max(3, level * h);
-    c.fillRect(i * (barWidth + gap), (h - barHeight) / 2, barWidth, barHeight);
-  }
+  // Grote balk: golfvorm van het laatst gestarte fragment, met afspeelstreep
+  paintWave(canvas, activeClip, '#f5a623');
 }
 
 window.addEventListener('resize', () => {
