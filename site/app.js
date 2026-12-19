@@ -341,12 +341,16 @@ function drawWave(clip) {
     c.fillRect(i * barWidth, mid - barHeight / 2, Math.max(1, barWidth - 0.5), barHeight);
   }
 
-  // Afspeelstreep: alleen zichtbaar terwijl het fragment speelt
+  // Afspeelstreep: loopt over de golfvorm terwijl het fragment speelt.
+  // Geel met een donkere rand, zodat hij ook op de lichte balkjes zichtbaar blijft.
   const duration = clip.audio.duration;
-  if (!clip.audio.paused && isFinite(duration) && duration > 0) {
-    const x = (clip.audio.currentTime / duration) * w;
-    c.fillStyle = '#ffffff';
-    c.fillRect(Math.min(x, w - 2), 0, 2, h);
+  const active = !clip.audio.paused || clip.audio.currentTime > 0;
+  if (active && isFinite(duration) && duration > 0) {
+    const x = Math.min(w - 3, Math.max(0, (clip.audio.currentTime / duration) * w));
+    c.fillStyle = 'rgba(0, 0, 0, 0.7)';
+    c.fillRect(x - 1, 0, 5, h);
+    c.fillStyle = '#ffd166';
+    c.fillRect(x, 0, 3, h);
   }
 }
 
