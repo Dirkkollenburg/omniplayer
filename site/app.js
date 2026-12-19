@@ -89,6 +89,7 @@ function renderPads() {
   const cat = activeCategory();
   padsEl.innerHTML = '';
   cat.clips.forEach((clip) => padsEl.appendChild(clip.button));
+  cat.clips.forEach(drawWave);
   categoryTitle.textContent = cat.name;
   emptyText.hidden = cat.clips.length > 0;
 }
@@ -125,10 +126,26 @@ function createClip(file) {
   const name = file.name.replace(/\.[^.]+$/, '');
   const button = document.createElement('button');
   button.className = 'pad';
-  button.textContent = name;
   button.setAttribute('aria-pressed', 'false');
 
-  const clip = { name, url, audio, button };
+  const wave = document.createElement('canvas');
+  wave.className = 'wave';
+  wave.setAttribute('aria-hidden', 'true');
+  const label = document.createElement('span');
+  label.className = 'label';
+  label.textContent = name;
+  button.append(wave, label);
+
+  const clip = { name, url, audio, button, wave, peaks: null };
+
+  // Golfvorm berekenen op de achtergrond; het afspelen werkt ook zonder golfvorm
+  file.arrayBuffer()
+    .then((data) => audioCtx.decodeAudioData(data))
+    .then((decoded) => {
+      clip.peaks = computePeaks(decoded, WAVE_BARS);
+      drawWave(clip);
+    })
+    .catch(() => {});
 
   button.addEventListener('click', () => toggleClip(clip));
   audio.addEventListener('play', () => setPlayingState(clip, true));
@@ -233,6 +250,64 @@ volumeEl.addEventListener('input', () => {
   if (masterGain) masterGain.gain.value = Number(volumeEl.value);
 });
 
+/* ---------- Golfvorm per fragment ----------
+   Per fragment worden WAVE_BARS stukjes bepaald met hun maximale geluidsniveau.
+   Stiltes (vrijwel nul) worden als vlakke lijn getekend. */
+const WAVE_BARS = 160;
+const SILENCE_LEVEL = 0.01; // ongeveer -40 dB
+
+function computePeaks(buffer, count) {
+  const len = buffer.length;
+  const channels = [];
+  for (let c = 0; c < buffer.numberOfChannels; c++) channels.push(buffer.getChannelData(c));
+  const block = Math.max(1, Math.floor(len / count));
+  const peaks = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const start = i * block;
+    const end = Math.min(len, start + block);
+    let max = 0;
+    for (const data of channels) {
+      for (let j = start; j < end; j++) {
+        const v = Math.abs(data[j]);
+        if (v > max) max = v;
+      }
+    }
+    peaks[i] = max;
+  }
+  return peaks;
+}
+
+function drawWave(clip) {
+  if (!clip.peaks) return;
+  const canvas = clip.wave;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (!w || !h) return; // knop is nog niet zichtbaar
+
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const c = canvas.getContext('2d');
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, w, h);
+
+  const mid = h / 2;
+  const n = clip.peaks.length;
+  const barWidth = w / n;
+
+  // Basislijn: laat zien waar het geluid stil is
+  c.fillStyle = 'rgba(255, 255, 255, 0.3)';
+  c.fillRect(0, mid, w, 1);
+
+  c.fillStyle = 'rgba(255, 255, 255, 0.6)';
+  for (let i = 0; i < n; i++) {
+    const level = clip.peaks[i];
+    if (level < SILENCE_LEVEL) continue;
+    const barHeight = Math.max(2, level * h * 0.9);
+    c.fillRect(i * barWidth, mid - barHeight / 2, Math.max(1, barWidth - 0.5), barHeight);
+  }
+}
+
 /* ---------- Geluidsvisualisatie ---------- */
 
 function resizeCanvas() {
@@ -266,7 +341,10 @@ function drawVisualizer() {
   }
 }
 
-window.addEventListener('resize', resizeCanvas);
+window.addEventListener('resize', () => {
+  resizeCanvas();
+  allClips().forEach(drawWave);
+});
 resizeCanvas();
 drawVisualizer();
 

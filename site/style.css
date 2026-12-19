@@ -213,6 +213,29 @@ input:focus-visible {
 }
 .pad.playing:hover { background: var(--amber-hover); }
 
+/* Golfvorm achter de naam; stiltes blijven leeg */
+.pad {
+  position: relative;
+  overflow: hidden;
+  min-height: 96px;
+}
+.pad .wave {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.pad .label {
+  position: relative;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgba(10, 14, 20, 0.55);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.pad.playing .wave { filter: brightness(0); }
+
 /* Kleine schermen: categorieën worden een rij bovenaan */
 @media (max-width: 760px) {
   .layout { grid-template-columns: 1fr; }
