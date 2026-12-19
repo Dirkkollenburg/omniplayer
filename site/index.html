@@ -18,9 +18,30 @@
         <input id="volume" type="range" min="0" max="1" step="0.01" value="1">
       </label>
       <button id="spotifyToggle" aria-expanded="false" aria-controls="panel-spotify">Spotify</button>
+      <button id="accountToggle" aria-expanded="false" aria-controls="panel-account">Account</button>
       <button id="stopAll" class="stop">Stop alles</button>
     </div>
   </header>
+
+  <section id="panel-account" class="spotify-panel account-panel" aria-label="Account en opslag" hidden>
+    <div class="sp-head">
+      <h2>Account en opslag</h2>
+      <p id="accStatus" class="lead"></p>
+    </div>
+
+    <form id="accEmailForm" class="acc-form" hidden>
+      <label for="accEmail">Inloggen met je e-mailadres</label>
+      <div class="acc-row">
+        <input id="accEmail" type="email" required autocomplete="email" placeholder="naam@voorbeeld.nl">
+        <button type="submit">Stuur inloglink</button>
+      </div>
+    </form>
+    <div class="acc-row">
+      <button id="accGoogle" hidden>Inloggen met Google</button>
+      <button id="accLogout" hidden>Uitloggen</button>
+    </div>
+    <p id="accMessage" class="acc-message" role="status"></p>
+  </section>
 
   <section id="panel-spotify" class="spotify-panel" aria-label="Spotify" hidden>
     <div class="sp-head">
@@ -51,6 +72,7 @@
         <div class="sp-buttons">
           <button id="spPlay" class="small">Speel 30 sec</button>
           <button id="spStop" class="small">Stop</button>
+          <button id="spAddPad" class="small">Als knop toevoegen</button>
         </div>
       </div>
     </div>
@@ -86,7 +108,10 @@
     </main>
   </div>
 
+  <script src="config.js"></script>
+  <script src="storage.js"></script>
   <script src="app.js"></script>
+  <script src="account.js"></script>
   <script src="https://sdk.scdn.co/spotify-player.js"></script>
   <script src="spotify.js"></script>
 </body>

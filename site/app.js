@@ -14,11 +14,13 @@ const canvas = document.getElementById('visualizer');
 
 const SUPPORTED = /\.(mp3|wav|ogg|oga|flac|m4a|aac)$/i;
 
+const ACTIVE_KEY = 'omniplayer-actieve-categorie';
+
 // Categorieën bevatten fragmenten. Elk fragment heeft een eigen Audio-object en een eigen knop.
-let nextCategoryId = 2;
+// Alles wordt bewaard via OmniStore (storage.js): in deze browser, of online als je bent ingelogd.
 const state = {
-  activeId: 1,
-  categories: [{ id: 1, name: 'Algemeen', clips: [] }],
+  activeId: null,
+  categories: [],
 };
 
 /* ---------- Geluidsgraph (Web Audio) ----------
@@ -46,7 +48,15 @@ function ensureAudioGraph() {
 /* ---------- Hulpfuncties ---------- */
 
 function activeCategory() {
-  return state.categories.find((c) => c.id === state.activeId);
+  return state.categories.find((c) => c.id === state.activeId) || state.categories[0];
+}
+
+// Opslaan gebeurt op de achtergrond; een fout wordt getoond, de knop blijft werken
+function persist(promise, what) {
+  return promise.catch((err) => {
+    console.error('[Omniplayer] opslaan mislukt:', err);
+    showMessage(`${what} is niet opgeslagen: ${err.message}`);
+  });
 }
 
 function allClips() {
@@ -60,6 +70,8 @@ function showMessage(text) {
 function isAudio(file) {
   return file.type.startsWith('audio/') || SUPPORTED.test(file.name);
 }
+
+const isSpotify = (clip) => clip.kind === 'spotify';
 
 function setPlayingState(clip, playing) {
   clip.button.classList.toggle('playing', playing);
@@ -79,16 +91,123 @@ function renderCategories() {
     btn.setAttribute('aria-current', String(isActive));
     btn.addEventListener('click', () => {
       state.activeId = cat.id;
+      localStorage.setItem(ACTIVE_KEY, cat.id);
       render();
+    });
+    // Sleep een fragment op een categorie om het daarheen te verplaatsen
+    btn.addEventListener('dragover', (e) => {
+      if (!dragClip || dragClip.categoryId === cat.id) return;
+      e.preventDefault();
+      btn.classList.add('drop-target');
+    });
+    btn.addEventListener('dragleave', () => btn.classList.remove('drop-target'));
+    btn.addEventListener('drop', (e) => {
+      if (!dragClip || dragClip.categoryId === cat.id) return;
+      e.preventDefault();
+      btn.classList.remove('drop-target');
+      moveToCategory(dragClip, cat);
     });
     li.appendChild(btn);
     categoriesEl.appendChild(li);
   });
 }
 
+/* ---------- Knoppen verslepen (volgorde binnen een categorie) ----------
+   Muis: sleep een knop naar een andere knop. Toetsenbord: Alt + pijltjestoets. */
+let dragClip = null;
+
+function clearDropMarks() {
+  document.querySelectorAll('.pad.drop-target').forEach((el) => el.classList.remove('drop-target'));
+}
+
+// Zet clip op de plek vóór of na target, en bewaar de nieuwe volgorde
+function moveClip(clip, target, after) {
+  const list = activeCategory().clips;
+  const from = list.indexOf(clip);
+  if (from < 0 || clip === target) return;
+  list.splice(from, 1);
+  let to = list.indexOf(target) + (after ? 1 : 0);
+  list.splice(to, 0, clip);
+  savePositions(activeCategory());
+  renderPads();
+}
+
+function savePositions(cat) {
+  cat.clips.forEach((c, i) => {
+    if (c.position === i) return;
+    c.position = i;
+    persist(OmniStore.updateClip(c.id, { position: i }), `De volgorde van "${c.name}"`);
+  });
+}
+
+// Zet een fragment in een andere categorie (onderaan)
+function moveToCategory(clip, target) {
+  const from = state.categories.find((c) => c.id === clip.categoryId);
+  if (from) from.clips = from.clips.filter((c) => c !== clip);
+  clip.categoryId = target.id;
+  target.clips.push(clip);
+  dragClip = null;
+  persist(
+    OmniStore.updateClip(clip.id, { categoryId: target.id, position: target.clips.length - 1 }),
+    `"${clip.name}" verplaatsen`
+  );
+  if (from) savePositions(from);
+  savePositions(target);
+  render();
+}
+
+function attachReorder(clip) {
+  const btn = clip.button;
+  const canDrop = (other) => other && other !== clip && other.categoryId === clip.categoryId;
+
+  btn.draggable = true;
+  btn.addEventListener('dragstart', (e) => {
+    dragClip = clip;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', clip.id); // Firefox heeft dit nodig om te slepen
+    btn.classList.add('dragging');
+  });
+  btn.addEventListener('dragend', () => {
+    dragClip = null;
+    btn.classList.remove('dragging');
+    clearDropMarks();
+  });
+  btn.addEventListener('dragover', (e) => {
+    if (!canDrop(dragClip)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    btn.classList.add('drop-target');
+  });
+  btn.addEventListener('dragleave', () => btn.classList.remove('drop-target'));
+  btn.addEventListener('drop', (e) => {
+    if (!canDrop(dragClip)) return;
+    e.preventDefault();
+    const r = btn.getBoundingClientRect();
+    const moving = dragClip;
+    clearDropMarks();
+    moveClip(moving, clip, e.clientX > r.left + r.width / 2);
+  });
+
+  // Toetsenbord: Alt + pijl verplaatst de knop, focus blijft erop
+  btn.addEventListener('keydown', (e) => {
+    if (!e.altKey) return;
+    const back = e.key === 'ArrowLeft' || e.key === 'ArrowUp';
+    const fwd = e.key === 'ArrowRight' || e.key === 'ArrowDown';
+    if (!back && !fwd) return;
+    e.preventDefault();
+    const list = activeCategory().clips;
+    const i = list.indexOf(clip);
+    const j = back ? i - 1 : i + 1;
+    if (j < 0 || j >= list.length) return;
+    moveClip(clip, list[j], fwd);
+    clip.button.focus();
+  });
+}
+
 function renderPads() {
   const cat = activeCategory();
   padsEl.innerHTML = '';
+  if (!cat) return;
   cat.clips.forEach((clip) => padsEl.appendChild(clip.button));
   cat.clips.forEach(drawWave);
   categoryTitle.textContent = cat.name;
@@ -105,15 +224,66 @@ function render() {
 addCategoryBtn.addEventListener('click', () => {
   const name = window.prompt('Naam van de nieuwe categorie:');
   if (!name || !name.trim()) return;
-  const cat = { id: nextCategoryId++, name: name.trim(), clips: [] };
+  const position = state.categories.reduce((max, c) => Math.max(max, c.position), -1) + 1;
+  const cat = { id: OmniStore.newId(), name: name.trim(), position, clips: [] };
   state.categories.push(cat);
   state.activeId = cat.id;
+  localStorage.setItem(ACTIVE_KEY, cat.id);
   render();
+  persist(OmniStore.addCategory({ id: cat.id, name: cat.name, position }), `Categorie "${cat.name}"`);
 });
 
 /* ---------- Fragmenten toevoegen ---------- */
 
-function createClip(file) {
+// meta: { id, categoryId, name, position, type, size } zoals bewaard in de opslag
+// Knop voor een Spotify-fragment: speelt 30 seconden via spotify.js, geen golfvorm
+function createSpotifyClip(meta) {
+  const button = document.createElement('button');
+  button.className = 'pad spotify-pad';
+  button.setAttribute('aria-pressed', 'false');
+  const label = document.createElement('span');
+  label.className = 'label';
+  label.textContent = meta.name;
+  const tag = document.createElement('span');
+  tag.className = 'pad-tag';
+  tag.textContent = 'Spotify';
+  button.append(tag, label);
+  button.setAttribute('aria-label', `${meta.name} (Spotify, 30 seconden)`);
+
+  const clip = { ...meta, button, wave: null, audio: null };
+  attachReorder(clip);
+  button.addEventListener('click', () => {
+    if (window.OmniSpotify.playingId() === clip.trackId) {
+      window.OmniSpotify.stop();
+      return;
+    }
+    window.OmniSpotify.play(clip.trackId, clip.startSec, clip.name)
+      .catch((err) => showMessage(`Spotify: ${err.message}`));
+  });
+  return clip;
+}
+
+// Wordt aangeroepen vanuit het Spotify-paneel (spotify.js)
+function addSpotifyPad({ trackId, name, startSec }) {
+  const cat = activeCategory();
+  if (!cat) return;
+  const meta = {
+    id: OmniStore.newId(),
+    categoryId: cat.id,
+    kind: 'spotify',
+    trackId,
+    startSec,
+    name,
+    position: cat.clips.reduce((max, c) => Math.max(max, c.position), -1) + 1,
+    type: '',
+    size: 0,
+  };
+  cat.clips.push(createSpotifyClip(meta));
+  renderPads();
+  persist(OmniStore.addClip(meta, null), `Spotify-knop "${name}"`);
+}
+
+function createClip(file, meta) {
   ensureAudioGraph();
 
   const url = URL.createObjectURL(file);
@@ -124,7 +294,7 @@ function createClip(file) {
   const source = audioCtx.createMediaElementSource(audio);
   source.connect(analyser);
 
-  const name = file.name.replace(/\.[^.]+$/, '');
+  const name = meta.name;
   const button = document.createElement('button');
   button.className = 'pad';
   button.setAttribute('aria-pressed', 'false');
@@ -137,7 +307,8 @@ function createClip(file) {
   label.textContent = name;
   button.append(wave, label);
 
-  const clip = { name, url, audio, button, wave, peaks: null };
+  const clip = { ...meta, url, audio, button, wave, peaks: null };
+  attachReorder(clip);
 
   // Golfvorm berekenen op de achtergrond; het afspelen werkt ook zonder golfvorm
   file.arrayBuffer()
@@ -184,19 +355,41 @@ function createClip(file) {
   return clip;
 }
 
-function addFiles(fileList) {
+async function addFiles(fileList) {
   const cat = activeCategory();
+  if (!cat) return;
   let skipped = 0;
+  const saves = [];
   for (const file of fileList) {
     if (!isAudio(file)) {
       skipped++;
       continue;
     }
-    cat.clips.push(createClip(file));
+    const meta = {
+      id: OmniStore.newId(),
+      categoryId: cat.id,
+      name: file.name.replace(/\.[^.]+$/, ''),
+      position: cat.clips.reduce((max, c) => Math.max(max, c.position), -1) + 1,
+      type: file.type || '',
+      size: file.size,
+    };
+    cat.clips.push(createClip(file, meta));
+    saves.push(OmniStore.addClip(meta, file).then(() => true, (err) => {
+      console.error('[Omniplayer] opslaan mislukt:', err);
+      return err;
+    }));
   }
   renderPads();
+  const skippedText = skipped ? `${skipped} bestand(en) overgeslagen: geen ondersteund audioformaat. ` : '';
+  if (!saves.length) return showMessage(skippedText);
+
+  showMessage(`${skippedText}Opslaan...`);
+  const results = await Promise.all(saves);
+  const failed = results.filter((r) => r !== true);
   showMessage(
-    skipped ? `${skipped} bestand(en) overgeslagen: geen ondersteund audioformaat.` : ''
+    failed.length
+      ? `${skippedText}${failed.length} fragment(en) niet opgeslagen: ${failed[0].message}`
+      : `${skippedText}${saves.length} fragment(en) opgeslagen.`
   );
 }
 
@@ -248,9 +441,11 @@ function toggleClip(clip) {
 
 function stopAll() {
   allClips().forEach((clip) => {
+    if (!clip.audio) return;
     clip.audio.pause();
     clip.audio.currentTime = 0;
   });
+  if (window.OmniSpotify && window.OmniSpotify.playingId()) window.OmniSpotify.stop();
 }
 
 stopAllBtn.addEventListener('click', stopAll);
@@ -271,13 +466,24 @@ document.addEventListener('keydown', (e) => {
 
 clearCategoryBtn.addEventListener('click', () => {
   const cat = activeCategory();
-  cat.clips.forEach((clip) => {
-    clip.audio.pause();
-    URL.revokeObjectURL(clip.url);
+  if (!cat || !cat.clips.length) return;
+  // Fragmenten worden nu ook uit de opslag verwijderd, dus eerst bevestigen
+  const ok = window.confirm(
+    `Alle ${cat.clips.length} fragment(en) in "${cat.name}" verwijderen? Dit kan niet ongedaan worden gemaakt.`
+  );
+  if (!ok) return;
+  const removed = cat.clips;
+  removed.forEach((clip) => {
+    if (clip.audio) clip.audio.pause();
+    if (clip.url) URL.revokeObjectURL(clip.url);
   });
+  if (removed.some((c) => isSpotify(c) && c.trackId === window.OmniSpotify.playingId())) {
+    window.OmniSpotify.stop();
+  }
   cat.clips = [];
   renderPads();
   showMessage('');
+  persist(Promise.all(removed.map((clip) => OmniStore.deleteClip(clip))), 'Het leegmaken');
 });
 
 /* ---------- Volume (geldt voor alle fragmenten) ---------- */
@@ -314,6 +520,7 @@ function computePeaks(buffer, count) {
 }
 
 function drawWave(clip) {
+  if (!clip.wave) return; // Spotify-knoppen hebben geen golfvorm
   paintWave(clip.wave, clip, 'rgba(255, 255, 255, 0.6)');
 }
 
@@ -384,4 +591,69 @@ window.addEventListener('resize', () => {
 resizeCanvas();
 drawVisualizer();
 
+/* ---------- Opgeslagen gegevens laden ---------- */
+
+async function loadSaved() {
+  showMessage('Opgeslagen fragmenten laden...');
+  let data;
+  try {
+    data = await OmniStore.ready;
+  } catch (err) {
+    console.error('[Omniplayer] laden mislukt:', err);
+    data = { categories: [], clips: [] };
+    showMessage(`Opgeslagen gegevens konden niet worden geladen: ${err.message}`);
+  }
+
+  state.categories = data.categories
+    .slice()
+    .sort((a, b) => a.position - b.position)
+    .map((c) => ({ ...c, clips: [] }));
+
+  // Eerste keer: begin met de categorie Algemeen
+  if (!state.categories.length) {
+    const cat = { id: OmniStore.newId(), name: 'Algemeen', position: 0 };
+    state.categories.push({ ...cat, clips: [] });
+    persist(OmniStore.addCategory(cat), 'De categorie Algemeen');
+  }
+
+  const savedActive = localStorage.getItem(ACTIVE_KEY);
+  state.activeId = state.categories.some((c) => c.id === savedActive) ? savedActive : state.categories[0].id;
+  render();
+
+  const metas = data.clips.slice().sort((a, b) => a.position - b.position);
+  const files = await Promise.all(
+    metas.map((meta) => (meta.kind === 'spotify' ? Promise.resolve(null) : OmniStore.getFile(meta)).catch((err) => {
+      console.error('[Omniplayer] bestand laden mislukt:', meta.name, err);
+      return null;
+    }))
+  );
+  let missing = 0;
+  metas.forEach((meta, i) => {
+    const cat = state.categories.find((c) => c.id === meta.categoryId);
+    if (cat && meta.kind === 'spotify') {
+      cat.clips.push(createSpotifyClip(meta));
+      return;
+    }
+    if (!cat || !files[i]) {
+      missing++;
+      return;
+    }
+    cat.clips.push(createClip(files[i], meta));
+  });
+  renderPads();
+  if (!messageEl.textContent.startsWith('Opgeslagen gegevens konden')) {
+    showMessage(missing ? `${missing} fragment(en) konden niet worden geladen.` : '');
+  }
+}
+
+// Spotify-knoppen oplichten zolang hun liedje speelt
+function watchSpotify() {
+  if (!window.OmniSpotify) return;
+  window.OmniSpotify.onPlayingChange((trackId) => {
+    allClips().filter(isSpotify).forEach((clip) => setPlayingState(clip, clip.trackId === trackId));
+  });
+}
+
 render();
+loadSaved();
+window.addEventListener('load', watchSpotify);

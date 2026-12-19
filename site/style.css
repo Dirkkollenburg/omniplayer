@@ -384,3 +384,52 @@ input:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+/* Account en opslag */
+.account-panel { padding-bottom: 8px; }
+.acc-form { margin: 16px 0 12px; max-width: 640px; }
+.acc-form label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.acc-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.acc-row input[type="email"] {
+  flex: 1;
+  min-width: 220px;
+  padding: 10px 14px;
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--pad-line);
+  border-radius: 6px;
+}
+.acc-message {
+  color: var(--amber);
+  font-weight: 600;
+  min-height: 1.5em;
+}
+
+/* Spotify-knoppen in de categorieën */
+.spotify-pad {
+  flex-direction: column;
+  gap: 6px;
+  border-left: 4px solid #1db954;
+}
+.pad-tag {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #1db954;
+}
+.spotify-pad.playing .pad-tag { color: inherit; }
+
+/* Knoppen verslepen */
+.pad[draggable="true"] { cursor: grab; }
+.pad.dragging { opacity: 0.45; }
+.pad.drop-target { outline: 2px dashed var(--amber); outline-offset: 2px; }

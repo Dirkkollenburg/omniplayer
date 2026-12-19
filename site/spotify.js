@@ -14,7 +14,6 @@ const SCOPES = [
 ].join(' ');
 const CLIP_MS = 30000;
 const TOKEN_KEY = 'omniplayer-spotify-token';
-const START_KEY = 'omniplayer-startpunten';
 const AUTH_URL = 'https://accounts.spotify.com/authorize';
 const TOKEN_URL = 'https://accounts.spotify.com/api/token';
 const API = 'https://api.spotify.com/v1';
@@ -33,6 +32,7 @@ const spStart = document.getElementById('spStart');
 const spStartLabel = document.getElementById('spStartLabel');
 const spPlay = document.getElementById('spPlay');
 const spStop = document.getElementById('spStop');
+const spAddPad = document.getElementById('spAddPad');
 
 let player = null;
 let deviceId = null;
@@ -40,7 +40,16 @@ let sdkReady = false;
 let selected = null;
 let stopTimer = null;
 let searchTimer = null;
-let startPoints = JSON.parse(localStorage.getItem(START_KEY) || '{}');
+// Startpunten per liedje (in seconden). Worden geladen en bewaard via OmniStore (storage.js).
+let startPoints = {};
+let playingId = null; // id van het liedje dat nu speelt
+const playingListeners = [];
+
+function setPlaying(id) {
+  playingId = id;
+  playingListeners.forEach((fn) => fn(id));
+}
+OmniStore.ready.then((data) => { startPoints = data.startPoints || {}; }).catch(() => {});
 
 /* ---------- Hulpfuncties ---------- */
 
@@ -289,8 +298,13 @@ function selectTrack(track) {
 spStart.addEventListener('input', updateStartLabel);
 spStart.addEventListener('change', () => {
   if (!selected) return;
-  startPoints[selected.id] = Number(spStart.value);
-  localStorage.setItem(START_KEY, JSON.stringify(startPoints));
+  const trackId = selected.id;
+  const sec = Number(spStart.value);
+  startPoints[trackId] = sec;
+  OmniStore.setStartPoint(trackId, sec).catch((err) => {
+    console.error('[Omniplayer] startpunt niet opgeslagen:', err);
+    setStatus(`Startpunt niet opgeslagen: ${err.message}`);
+  });
 });
 
 /* ---------- Afspelen en stoppen ---------- */
@@ -309,12 +323,15 @@ async function playClip(track, startMs) {
 
   clearTimeout(stopTimer);
   stopTimer = setTimeout(stopClip, CLIP_MS);
+  setPlaying(track.id);
   setStatus(`Speelt "${track.name}" (30 seconden).`);
 }
 
 async function stopClip() {
   clearTimeout(stopTimer);
-  if (!deviceId) return;
+  const wasPlaying = playingId;
+  setPlaying(null);
+  if (!deviceId || !wasPlaying) return;
   try {
     await spotifyApi(`/me/player/pause?device_id=${deviceId}`, { method: 'PUT' });
   } catch (err) {
@@ -327,6 +344,38 @@ spPlay.addEventListener('click', () => {
   playClip(selected, Number(spStart.value) * 1000).catch((err) => setStatus(err.message));
 });
 spStop.addEventListener('click', stopClip);
+
+// Het gekozen liedje als knop in de huidige categorie zetten (zie addSpotifyPad in app.js)
+spAddPad.addEventListener('click', () => {
+  if (!selected) return;
+  const artists = selected.artists.map((a) => a.name).join(', ');
+  addSpotifyPad({
+    trackId: selected.id,
+    name: `${artists} - ${selected.name}`,
+    startSec: Number(spStart.value),
+  });
+  setStatus(`"${selected.name}" staat nu als knop in de categorie.`);
+});
+
+/* ---------- Voor de knoppen in de categorieën (app.js) ---------- */
+
+window.OmniSpotify = {
+  // Speelt 30 seconden vanaf het opgeslagen startpunt (of startSec als er geen is)
+  play(trackId, startSec, name) {
+    if (!isLoggedIn()) {
+      spPanel.hidden = false;
+      spToggle.setAttribute('aria-expanded', 'true');
+      setStatus('Log eerst in bij Spotify om dit fragment af te spelen.');
+      return Promise.reject(new Error('Log eerst in bij Spotify (knop Spotify bovenaan).'));
+    }
+    const start = startPoints[trackId] != null ? startPoints[trackId] : startSec;
+    const track = { id: trackId, uri: `spotify:track:${trackId}`, name };
+    return playClip(track, start * 1000);
+  },
+  stop: () => stopClip(),
+  playingId: () => playingId,
+  onPlayingChange: (fn) => playingListeners.push(fn),
+};
 
 /* ---------- Paneel tonen of verbergen ---------- */
 
