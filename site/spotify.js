@@ -191,7 +191,10 @@ function ensurePlayer() {
   });
   ['initialization_error', 'authentication_error', 'account_error', 'playback_error'].forEach(
     (event) => {
-      player.addListener(event, ({ message }) => setStatus(message));
+      player.addListener(event, ({ message }) => {
+        console.error(`[Omniplayer] Spotify-speler ${event}:`, message);
+        setStatus(`${message} (${event})`);
+      });
     }
   );
 
@@ -357,7 +360,28 @@ async function handleRedirect() {
   }
 }
 
-handleRedirect().then(() => {
+// Controleert of het token werkt en of het account Premium heeft
+async function checkAccount() {
+  try {
+    const me = await spotifyApi('/me');
+    console.log('[Omniplayer] Spotify-account:', me.display_name, 'product:', me.product);
+    if (me.product !== 'premium') {
+      setStatus(`Ingelogd als ${me.display_name}, maar dit account heeft geen Premium (${me.product}).`);
+      return false;
+    }
+    setStatus(`Ingelogd als ${me.display_name} (Premium). Speler verbinden...`);
+    return true;
+  } catch (err) {
+    console.error('[Omniplayer] Accountcontrole mislukt:', err);
+    setStatus(`Accountcontrole mislukt: ${err.message}`);
+    return false;
+  }
+}
+
+handleRedirect().then(async () => {
   updateLoginUI();
+  if (isLoggedIn()) await checkAccount();
   ensurePlayer();
 });
+
+window.addEventListener('error', (e) => console.error('[Omniplayer] fout:', e.message));
