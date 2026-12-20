@@ -258,6 +258,9 @@
     };
   }
 
+  // Na een mail om het wachtwoord te resetten, moet de gebruiker eerst een nieuw wachtwoord kiezen
+  let recoveryPending = false;
+
   // Na de inloglink komt Supabase terug met #access_token=... in de adresbalk
   async function readRedirect() {
     const hash = window.location.hash;
@@ -275,6 +278,7 @@
     const user = await res.json();
     s.user = { id: user.id, email: user.email };
     saveSession(s);
+    recoveryPending = params.get('type') === 'recovery';
     return null;
   }
 
@@ -690,10 +694,22 @@
   }
 
   function status() {
-    if (backend !== synced) return { mode: 'local', pending: 0, error: null, user: null };
+    if (backend !== synced) return { mode: 'local', pending: 0, error: null, user: null, recovery: recoveryPending };
     let mode = online ? 'online' : 'offline';
     if (!session || (lastError && lastError.expired)) mode = 'expired';
-    return { mode, pending, error: lastError ? lastError.message : null, user: currentUser };
+    return { mode, pending, error: lastError ? lastError.message : null, user: currentUser, recovery: recoveryPending };
+  }
+
+  // Alles online wissen: bestanden, fragmenten, categorieën en startpunten van dit account
+  async function wipeOnline() {
+    const clips = await sb('/rest/v1/clips?select=id,kind');
+    for (const c of clips) {
+      if (c.kind !== 'spotify') await sb(`/storage/v1/object/${BUCKET}/${filePath(c.id)}`, { method: 'DELETE' });
+    }
+    const uid = currentUser.id;
+    await sb(`/rest/v1/clips?user_id=eq.${uid}`, { method: 'DELETE' });
+    await sb(`/rest/v1/categories?user_id=eq.${uid}`, { method: 'DELETE' });
+    await sb(`/rest/v1/start_points?user_id=eq.${uid}`, { method: 'DELETE' });
   }
 
   const call = (name) => (...args) => backend[name](...args);
@@ -724,20 +740,43 @@
     migrateLocal,
     skipMigration,
 
-    // Alleen bestaande accounts kunnen inloggen. Nieuwe accounts maakt de beheerder aan in Supabase.
-    async signInWithEmail(email) {
+    // Inloggen met e-mail en wachtwoord. Nieuwe accounts maakt de beheerder aan in Supabase (aanmelden staat uit).
+    async signInWithPassword(email, password) {
       try {
-        await authFetch(`/otp?redirect_to=${encodeURIComponent(REDIRECT)}`, { email, create_user: false });
+        const data = await authFetch('/token?grant_type=password', { email, password });
+        saveSession(sessionFrom(data));
       } catch (err) {
         if (err.status === 429) throw new Error('Te veel inlogpogingen. Wacht even en probeer het later opnieuw.');
-        if (err.status === 422 || err.status === 400 || /signup|not allowed|otp_disabled/i.test(`${err.code} ${err.message}`)) {
-          throw new Error('Dit e-mailadres heeft geen toegang. Alleen accounts die de beheerder heeft aangemaakt, kunnen inloggen.');
-        }
+        if (err.status === 400 || err.status === 401) throw new Error('E-mailadres of wachtwoord klopt niet.');
         throw err;
       }
+      window.location.reload();
     },
-    signInWithGoogle() {
-      window.location.href = `${SB_URL}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(REDIRECT)}`;
+    // Stuurt een mail om een nieuw wachtwoord te kiezen. Of het adres bestaat, laat de app niet zien.
+    async resetPassword(email) {
+      try {
+        await authFetch(`/recover?redirect_to=${encodeURIComponent(REDIRECT)}`, { email });
+      } catch (err) {
+        if (err.status === 429) throw new Error('Te veel pogingen. Wacht even en probeer het later opnieuw.');
+        if (!err.status) throw err;
+      }
+    },
+    async setNewPassword(password) {
+      const token = await accessToken();
+      const res = await fetch(`${SB_URL}/auth/v1/user`, {
+        method: 'PUT',
+        headers: { apikey: SB_KEY, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password }),
+      });
+      if (!res.ok) throw new Error('Het wachtwoord kon niet worden opgeslagen. Probeer het opnieuw.');
+      recoveryPending = false;
+      window.location.reload();
+    },
+    // Alles wissen, online en in deze browser
+    async wipeAll() {
+      if (backend === synced) await wipeOnline();
+      if (cache) await cache.destroy();
+      await local.destroy();
     },
     async signOut() {
       if (session) {

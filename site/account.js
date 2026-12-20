@@ -1,20 +1,29 @@
-/* Account-paneel: laat zien waar je gegevens staan, regelt het inloggen voor online opslag
-   en biedt aan om gegevens uit deze browser online te zetten. */
+/* Inlogpagina en account-paneel. Zolang je niet bent ingelogd, staat de inlogpagina ervoor
+   en is de app verborgen. Inloggen gaat met e-mail en wachtwoord. */
 
 (function () {
+  const body = document.body;
   const toggle = document.getElementById('accountToggle');
   const panel = document.getElementById('panel-account');
   const statusEl = document.getElementById('accStatus');
-  const form = document.getElementById('accEmailForm');
-  const emailEl = document.getElementById('accEmail');
-  const googleBtn = document.getElementById('accGoogle');
   const retryBtn = document.getElementById('accRetry');
   const logoutBtn = document.getElementById('accLogout');
+  const wipeBtn = document.getElementById('accWipe');
   const messageEl = document.getElementById('accMessage');
   const migrateBox = document.getElementById('accMigrate');
   const migrateText = document.getElementById('accMigrateText');
   const migrateBtn = document.getElementById('accMigrateBtn');
   const migrateSkip = document.getElementById('accMigrateSkip');
+
+  const landing = document.getElementById('landing');
+  const landingText = document.getElementById('landingText');
+  const loginForm = document.getElementById('loginForm');
+  const loginEmail = document.getElementById('loginEmail');
+  const loginPassword = document.getElementById('loginPassword');
+  const forgotBtn = document.getElementById('forgotBtn');
+  const newPassForm = document.getElementById('newPassForm');
+  const newPassword = document.getElementById('newPassword');
+  const landingMessage = document.getElementById('landingMessage');
 
   const store = window.OmniStore;
 
@@ -27,10 +36,21 @@
 
   const plural = (n, one, more) => `${n} ${n === 1 ? one : more}`;
 
+  // Toont de inlogpagina zolang je niet bent ingelogd (of een nieuw wachtwoord moet kiezen)
+  function gate(st) {
+    const locked = store.cloudConfigured() && (st.recovery || st.mode === 'local' || st.mode === 'expired');
+    body.classList.toggle('gated', locked);
+    landing.hidden = !locked;
+    loginForm.hidden = !!st.recovery;
+    newPassForm.hidden = !st.recovery;
+    if (st.recovery) landingText.textContent = 'Kies een nieuw wachtwoord voor je account.';
+    else if (st.mode === 'expired') landingText.textContent = 'Je sessie is verlopen. Log opnieuw in.';
+    else landingText.textContent = 'Log in om Omniplayer te gebruiken.';
+  }
+
   function render() {
     const st = store.status();
     const configured = store.cloudConfigured();
-    const methods = store.loginMethods;
     const waiting = st.pending ? ` ${plural(st.pending, 'wijziging wacht', 'wijzigingen wachten')} om online te worden gezet.` : '';
 
     if (st.mode === 'online') {
@@ -40,22 +60,19 @@
       statusEl.textContent = `Ingelogd als ${st.user.email}, maar de online opslag is nu niet bereikbaar. Je werkt met de kopie op deze computer.${waiting} Dat gebeurt vanzelf zodra de verbinding terug is.`;
       toggle.textContent = 'Account (offline)';
     } else if (st.mode === 'expired') {
-      statusEl.textContent = `Je sessie als ${st.user.email} is verlopen. Log opnieuw in.${waiting} Je werkt zolang met de kopie op deze computer.`;
+      statusEl.textContent = `Je sessie als ${st.user.email} is verlopen. Log opnieuw in.${waiting}`;
       toggle.textContent = 'Account (log in)';
     } else if (configured) {
-      statusEl.textContent = 'Niet ingelogd. Alles wordt nu alleen in deze browser bewaard. Log in om je gegevens online te bewaren.';
+      statusEl.textContent = 'Niet ingelogd. Log in om Omniplayer te gebruiken.';
       toggle.textContent = 'Account';
     } else {
       statusEl.textContent = 'Alles wordt bewaard in deze browser, ook na herladen. Online opslag (voor andere computers) is nog niet ingesteld.';
       toggle.textContent = 'Account';
     }
 
-    const canLogin = configured && (st.mode === 'local' || st.mode === 'expired');
-    form.hidden = !canLogin || !methods.includes('email');
-    googleBtn.hidden = !canLogin || !methods.includes('google');
     retryBtn.hidden = st.mode !== 'offline';
     logoutBtn.hidden = st.mode === 'local';
-    if (st.mode === 'expired' && st.user && !emailEl.value) emailEl.value = st.user.email;
+    gate(st);
   }
 
   async function renderMigration() {
@@ -76,20 +93,44 @@
     return summary;
   }
 
-  form.addEventListener('submit', async (e) => {
+  /* ---------- Inlogpagina ---------- */
+
+  loginForm.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const email = emailEl.value.trim();
-    if (!email) return;
-    messageEl.textContent = 'Inloglink versturen...';
+    landingMessage.textContent = 'Inloggen...';
     try {
-      await store.signInWithEmail(email);
-      messageEl.textContent = `Er is een inloglink gestuurd naar ${email}. Open de link op deze computer.`;
+      await store.signInWithPassword(loginEmail.value.trim(), loginPassword.value);
     } catch (err) {
-      messageEl.textContent = `Versturen mislukt: ${err.message}`;
+      landingMessage.textContent = err.message;
+      loginPassword.value = '';
     }
   });
 
-  googleBtn.addEventListener('click', () => store.signInWithGoogle());
+  forgotBtn.addEventListener('click', async () => {
+    const email = loginEmail.value.trim();
+    if (!email) {
+      landingMessage.textContent = 'Vul eerst je e-mailadres in.';
+      return;
+    }
+    try {
+      await store.resetPassword(email);
+      landingMessage.textContent = `Als dit adres bij een account hoort, is er een mail gestuurd naar ${email}.`;
+    } catch (err) {
+      landingMessage.textContent = err.message;
+    }
+  });
+
+  newPassForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    landingMessage.textContent = 'Opslaan...';
+    try {
+      await store.setNewPassword(newPassword.value);
+    } catch (err) {
+      landingMessage.textContent = err.message;
+    }
+  });
+
+  /* ---------- Account-paneel ---------- */
 
   retryBtn.addEventListener('click', async () => {
     messageEl.textContent = 'Opnieuw verbinden...';
@@ -111,6 +152,22 @@
     }
     messageEl.textContent = 'Uitloggen...';
     store.signOut();
+  });
+
+  wipeBtn.addEventListener('click', async () => {
+    const ok = window.confirm(
+      'WEET JE HET ZEKER?\n\n' +
+      'Alle categorieën, fragmenten en Spotify-knoppen worden verwijderd, ook de online kopie. ' +
+      'Startpunten verdwijnen ook. Dit kan niet ongedaan worden gemaakt.'
+    );
+    if (!ok) return;
+    messageEl.textContent = 'Alles wissen...';
+    try {
+      await store.wipeAll();
+      window.location.reload();
+    } catch (err) {
+      messageEl.textContent = `Wissen mislukt: ${err.message}. Probeer het opnieuw.`;
+    }
   });
 
   migrateBtn.addEventListener('click', async () => {
@@ -149,9 +206,12 @@
   store.ready.finally(async () => {
     render();
     const msg = store.loginMessage();
-    if (msg) messageEl.textContent = msg;
+    if (msg) {
+      messageEl.textContent = msg;
+      landingMessage.textContent = msg;
+    }
     const summary = await renderMigration();
     const mode = store.status().mode;
-    if (msg || summary || mode === 'offline' || mode === 'expired') openPanel(true);
+    if (msg || summary || mode === 'offline') openPanel(true);
   });
 })();

@@ -10,6 +10,37 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <section id="landing" class="landing" aria-label="Inloggen" hidden>
+    <div class="landing-card">
+      <h1>Omniplayer</h1>
+      <p id="landingText" class="lead">Log in om Omniplayer te gebruiken.</p>
+      <form id="loginForm">
+        <label for="loginEmail">E-mailadres</label>
+        <input id="loginEmail" type="email" autocomplete="username" required>
+        <label for="loginPassword">Wachtwoord</label>
+        <input id="loginPassword" type="password" autocomplete="current-password" required>
+        <button type="submit">Inloggen</button>
+        <button type="button" id="forgotBtn" class="link">Wachtwoord vergeten?</button>
+      </form>
+      <form id="newPassForm" hidden>
+        <label for="newPassword">Nieuw wachtwoord (minimaal 8 tekens)</label>
+        <input id="newPassword" type="password" autocomplete="new-password" minlength="8" required>
+        <button type="submit">Wachtwoord opslaan</button>
+      </form>
+      <p id="landingMessage" class="acc-message" role="status"></p>
+    </div>
+  </section>
+
+  <div id="blockedDialog" class="blocked-dialog" role="alertdialog" aria-modal="true"
+       aria-labelledby="blockedTitle" aria-describedby="blockedText" hidden>
+    <div class="blocked-card">
+      <h2 id="blockedTitle">Spotify wordt geblokkeerd</h2>
+      <p id="blockedText">Een browserextensie, zoals Privacy Badger, blokkeert de Spotify-speler op deze site.
+        Zet die extensie uit voor deze site: klik op het icoon en kies "Uitschakelen op deze website". Herlaad daarna de pagina.</p>
+      <button id="blockedOk" type="button">Begrepen</button>
+    </div>
+  </div>
+
   <header class="topbar">
     <p class="brand">Omniplayer</p>
     <div class="top-actions">
@@ -29,17 +60,10 @@
       <p id="accStatus" class="lead"></p>
     </div>
 
-    <form id="accEmailForm" class="acc-form" hidden>
-      <label for="accEmail">Inloggen met je e-mailadres</label>
-      <div class="acc-row">
-        <input id="accEmail" type="email" required autocomplete="email" placeholder="naam@voorbeeld.nl">
-        <button type="submit">Stuur inloglink</button>
-      </div>
-    </form>
     <div class="acc-row">
-      <button id="accGoogle" hidden>Inloggen met Google</button>
       <button id="accRetry" hidden>Opnieuw verbinden</button>
       <button id="accLogout" hidden>Uitloggen</button>
+      <button id="accWipe" class="stop">Alles wissen</button>
     </div>
     <div id="accMigrate" class="acc-migrate" hidden>
       <p id="accMigrateText"></p>

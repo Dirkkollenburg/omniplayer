@@ -460,4 +460,31 @@ handleRedirect().then(async () => {
   ensurePlayer();
 });
 
+// Popup die uitlegt dat een browserextensie de Spotify-speler blokkeert
+const blockedDialog = document.getElementById('blockedDialog');
+const blockedOk = document.getElementById('blockedOk');
+function showBlockedDialog() {
+  blockedDialog.hidden = false;
+  blockedOk.focus();
+}
+function hideBlockedDialog() {
+  blockedDialog.hidden = true;
+  spLogin.focus();
+}
+blockedOk.addEventListener('click', hideBlockedDialog);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !blockedDialog.hidden) hideBlockedDialog();
+});
+
+// Als de speler na een paar seconden nog niet verbonden is, zeg waarom
+setTimeout(() => {
+  if (deviceId) return;
+  if (!isLoggedIn()) return setStatus('Log eerst in bij Spotify.');
+  if (!sdkReady) {
+    setStatus('De Spotify-speler is geblokkeerd. Zie de melding.');
+    return showBlockedDialog();
+  }
+  setStatus('De Spotify-speler is nog niet verbonden. Herlaad de pagina.');
+}, 8000);
+
 window.addEventListener('error', (e) => console.error('[Omniplayer] fout:', e.message));

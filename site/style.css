@@ -385,6 +385,64 @@ input:focus-visible {
   * { transition: none !important; }
 }
 
+/* Inlogpagina: de app is verborgen tot je bent ingelogd */
+.landing {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg);
+  z-index: 10;
+}
+.landing[hidden] { display: none; }
+.landing-card {
+  width: 100%;
+  max-width: 380px;
+  background: var(--panel);
+  border: 1px solid var(--pad-line);
+  border-radius: 10px;
+  padding: 28px;
+}
+.landing-card h1 {
+  margin: 0 0 6px;
+  font-size: 28px;
+}
+.landing-card .lead { color: var(--muted); margin: 0 0 8px; }
+.landing-card label {
+  display: block;
+  font-weight: 600;
+  margin: 14px 0 6px;
+}
+.landing-card input {
+  width: 100%;
+  padding: 10px 12px;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--pad-line);
+  border-radius: 6px;
+}
+.landing-card button[type="submit"] {
+  width: 100%;
+  margin-top: 18px;
+  background: var(--amber);
+  border-color: var(--amber);
+  color: #1a1407;
+  font-weight: 600;
+}
+.landing-card button[type="submit"]:hover { background: var(--amber-hover); }
+.landing-card .link {
+  width: 100%;
+  margin-top: 8px;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  text-decoration: underline;
+}
+body.gated > :not(#landing) { display: none !important; }
+
 /* Account en opslag */
 .account-panel { padding-bottom: 8px; }
 .acc-form { margin: 16px 0 12px; max-width: 640px; }
@@ -489,3 +547,32 @@ button.danger:hover { background: #913434; }
   border-radius: 6px;
 }
 .acc-migrate p { margin: 0 0 10px; }
+
+/* Popup: Spotify wordt geblokkeerd */
+.blocked-dialog {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.6);
+  z-index: 20;
+}
+.blocked-dialog[hidden] { display: none; }
+.blocked-card {
+  max-width: 420px;
+  background: var(--panel);
+  border: 1px solid var(--amber);
+  border-radius: 10px;
+  padding: 24px;
+}
+.blocked-card h2 { margin: 0 0 10px; font-size: 22px; }
+.blocked-card p { margin: 0 0 18px; color: var(--muted); }
+.blocked-card button {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: #1a1407;
+  font-weight: 600;
+}
+.blocked-card button:hover { background: var(--amber-hover); }
