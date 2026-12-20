@@ -139,21 +139,50 @@ async function exchangeCode(code) {
   sessionStorage.removeItem('omniplayer-pkce');
 }
 
+function readSavedToken() {
+  try { return JSON.parse(localStorage.getItem(TOKEN_KEY) || 'null'); } catch (e) { return null; }
+}
+
+// Vernieuwen gebeurt één keer tegelijk, ook over tabbladen heen (Web Locks).
+// Spotify geeft bij vernieuwen een nieuw refresh-token; twee tegelijk kan je uitloggen.
+let refreshing = null;
+
 async function getToken() {
-  const saved = JSON.parse(localStorage.getItem(TOKEN_KEY) || 'null');
+  const saved = readSavedToken();
+  if (!saved) throw new Error('Log eerst in bij Spotify.');
+  if (Date.now() < saved.expiresAt) return saved.accessToken;
+  if (!refreshing) {
+    refreshing = (navigator.locks ? navigator.locks.request('omniplayer-spotify-vernieuwen', refreshToken) : refreshToken())
+      .finally(() => { refreshing = null; });
+  }
+  return refreshing;
+}
+
+async function refreshToken() {
+  // Opnieuw lezen binnen het slot: misschien heeft een ander tabblad het net vernieuwd
+  const saved = readSavedToken();
   if (!saved) throw new Error('Log eerst in bij Spotify.');
   if (Date.now() < saved.expiresAt) return saved.accessToken;
 
-  const res = await fetch(TOKEN_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_id: SPOTIFY_CLIENT_ID,
-      grant_type: 'refresh_token',
-      refresh_token: saved.refreshToken,
-    }),
-  });
+  let res;
+  try {
+    res = await fetch(TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: SPOTIFY_CLIENT_ID,
+        grant_type: 'refresh_token',
+        refresh_token: saved.refreshToken,
+      }),
+    });
+  } catch (err) {
+    // Geen verbinding: ingelogd blijven, later opnieuw proberen
+    throw new Error('Spotify is niet bereikbaar. Controleer je internetverbinding.');
+  }
   if (!res.ok) {
+    if (res.status >= 500 || res.status === 429) throw new Error('Spotify is even niet bereikbaar. Probeer het zo opnieuw.');
+    const now = readSavedToken();
+    if (now && now.refreshToken !== saved.refreshToken) return now.accessToken; // ander tabblad was eerder
     localStorage.removeItem(TOKEN_KEY);
     updateLoginUI();
     throw new Error('Je Spotify-sessie is verlopen. Log opnieuw in.');

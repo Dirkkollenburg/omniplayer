@@ -38,7 +38,15 @@
     </form>
     <div class="acc-row">
       <button id="accGoogle" hidden>Inloggen met Google</button>
+      <button id="accRetry" hidden>Opnieuw verbinden</button>
       <button id="accLogout" hidden>Uitloggen</button>
+    </div>
+    <div id="accMigrate" class="acc-migrate" hidden>
+      <p id="accMigrateText"></p>
+      <div class="acc-row">
+        <button id="accMigrateBtn">Overzetten naar online opslag</button>
+        <button id="accMigrateSkip">Niet overzetten</button>
+      </div>
     </div>
     <p id="accMessage" class="acc-message" role="status"></p>
   </section>
@@ -90,7 +98,15 @@
         <div class="board-actions">
           <button id="addFiles">Bestanden toevoegen</button>
           <button id="viewToggle" aria-pressed="false">Golfvormen</button>
+          <button id="editToggle" aria-pressed="false">Bewerken</button>
+        </div>
+      </div>
+      <div id="editBar" class="edit-bar" hidden>
+        <p class="muted">Klik op een knop om de naam te wijzigen of hem te verwijderen. Slepen verandert de volgorde.</p>
+        <div class="board-actions">
+          <button id="renameCategory">Categorie hernoemen</button>
           <button id="clearCategory">Leegmaken</button>
+          <button id="deleteCategory" class="danger">Categorie verwijderen</button>
         </div>
       </div>
 
@@ -107,6 +123,19 @@
       <p id="emptyText" class="muted">Deze categorie is leeg. Voeg bestanden toe om knoppen te maken.</p>
     </main>
   </div>
+
+  <dialog id="padDialog" class="dialog" aria-labelledby="padDialogTitle">
+    <form method="dialog">
+      <h2 id="padDialogTitle">Knop bewerken</h2>
+      <label for="padName">Naam</label>
+      <input id="padName" type="text" required maxlength="120" autocomplete="off">
+      <div class="dialog-buttons">
+        <button value="save">Opslaan</button>
+        <button value="delete" class="danger" formnovalidate>Verwijderen</button>
+        <button value="cancel" formnovalidate>Annuleren</button>
+      </div>
+    </form>
+  </dialog>
 
   <script src="config.js"></script>
   <script src="storage.js"></script>

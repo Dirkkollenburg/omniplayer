@@ -5,6 +5,12 @@
    - Online: Supabase (database + bestandsopslag), alleen als config.js is ingevuld
      en je bent ingelogd. Dan zie je dezelfde gegevens op elke computer.
 
+   Online werkt met een kopie op deze computer (ook IndexedDB, per account):
+   - Bestanden worden maar één keer gedownload en daarna uit de kopie gespeeld.
+   - Is Supabase niet bereikbaar (geen internet, project gepauzeerd, sessie verlopen),
+     dan werkt de app verder met de kopie. Wijzigingen komen in een wachtrij en
+     worden online gezet zodra dat weer kan.
+
    Supabase wordt aangesproken met gewone fetch-aanroepen, zonder extra bibliotheek.
    Row Level Security in Supabase zorgt dat iedereen alleen zijn eigen gegevens ziet. */
 
@@ -14,114 +20,203 @@
   const SB_KEY = config.supabaseAnonKey || '';
   const SESSION_KEY = 'omniplayer-supabase-sessie';
   const OLD_START_KEY = 'omniplayer-startpunten'; // oude opslag van spotify.js
+  const MIGRATED_PREFIX = 'omniplayer-overgezet-'; // + user id: lokale gegevens zijn overgezet of overgeslagen
   const BUCKET = 'clips';
   const REDIRECT = window.location.origin + window.location.pathname;
+  const MAX_FILE_BYTES = 50 * 1024 * 1024; // gelijk aan de limiet van de bucket (zie supabase/)
+  const LOAD_TIMEOUT_MS = 10000;
+  const RETRY_MS = 30000;
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
   const newId = () =>
     (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now() + '-' + Math.random().toString(16).slice(2));
 
-  /* ================= Lokaal: IndexedDB ================= */
-
-  let dbPromise = null;
-  function openDb() {
-    if (dbPromise) return dbPromise;
-    dbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open('omniplayer', 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        db.createObjectStore('categories', { keyPath: 'id' });
-        db.createObjectStore('clips', { keyPath: 'id' });
-        db.createObjectStore('files'); // sleutel = id van het fragment, waarde = Blob
-        db.createObjectStore('startPoints', { keyPath: 'trackId' });
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-    return dbPromise;
+  // De bucket accepteert alleen audio. Sommige browsers geven geen type mee, dan bepalen we het via de extensie.
+  const MIME_BY_EXT = {
+    mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg',
+    flac: 'audio/flac', m4a: 'audio/mp4', aac: 'audio/aac',
+  };
+  function audioType(file) {
+    if (file.type && file.type.startsWith('audio/')) return file.type;
+    const ext = String(file.name || '').split('.').pop().toLowerCase();
+    return MIME_BY_EXT[ext] || 'audio/mpeg';
   }
 
-  // Voert één transactie uit; fn krijgt de stores en mag een verzoek teruggeven
-  async function tx(storeNames, mode, fn) {
-    const db = await openDb();
-    return new Promise((resolve, reject) => {
-      const t = db.transaction(storeNames, mode);
-      const stores = storeNames.map((n) => t.objectStore(n));
-      let result;
-      const req = fn(...stores);
-      if (req) req.onsuccess = () => { result = req.result; };
-      t.oncomplete = () => resolve(result);
-      t.onerror = () => reject(t.error);
-      t.onabort = () => reject(t.error || new Error('Opslaan afgebroken'));
-    });
+  // Fout waarbij het later opnieuw proberen zin heeft (geen verbinding, server even weg, sessie verlopen)
+  function retryable(message, extra = {}) {
+    return Object.assign(new Error(message), { retryable: true }, extra);
   }
+  const isRetryable = (err) => !!(err && (err.retryable || err instanceof TypeError || err.name === 'AbortError'));
 
-  const local = {
-    async load() {
-      const categories = await tx(['categories'], 'readonly', (s) => s.getAll());
-      const clips = await tx(['clips'], 'readonly', (s) => s.getAll());
-      const points = await tx(['startPoints'], 'readonly', (s) => s.getAll());
-      const startPoints = {};
-      points.forEach((p) => { startPoints[p.trackId] = p.startSec; });
+  /* ================= IndexedDB ================= */
 
-      // Startpunten uit de oude opslag eenmalig overnemen
-      const old = JSON.parse(localStorage.getItem(OLD_START_KEY) || 'null');
-      if (old && typeof old === 'object') {
-        for (const [trackId, sec] of Object.entries(old)) {
-          if (startPoints[trackId] == null) {
-            startPoints[trackId] = Number(sec);
-            await this.setStartPoint(trackId, Number(sec));
+  // Maakt een opslag in IndexedDB. Gebruikt voor de lokale opslag en voor de kopie van de online opslag.
+  function idbStore(dbName, { withQueue = false, migrateOldStartPoints = false } = {}) {
+    let dbPromise = null;
+    function openDb() {
+      if (dbPromise) return dbPromise;
+      dbPromise = new Promise((resolve, reject) => {
+        const req = indexedDB.open(dbName, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          db.createObjectStore('categories', { keyPath: 'id' });
+          db.createObjectStore('clips', { keyPath: 'id' });
+          db.createObjectStore('files'); // sleutel = id van het fragment, waarde = Blob
+          db.createObjectStore('startPoints', { keyPath: 'trackId' });
+          if (withQueue) db.createObjectStore('queue', { autoIncrement: true }); // wijzigingen die nog online moeten
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      return dbPromise;
+    }
+
+    // Voert één transactie uit; fn krijgt de stores en mag een verzoek teruggeven
+    async function tx(storeNames, mode, fn) {
+      const db = await openDb();
+      return new Promise((resolve, reject) => {
+        const t = db.transaction(storeNames, mode);
+        const stores = storeNames.map((n) => t.objectStore(n));
+        let result;
+        const req = fn(...stores);
+        if (req) req.onsuccess = () => { result = req.result; };
+        t.oncomplete = () => resolve(result);
+        t.onerror = () => reject(t.error);
+        t.onabort = () => reject(t.error || new Error('Opslaan afgebroken'));
+      });
+    }
+
+    const store = {
+      async load() {
+        const categories = await tx(['categories'], 'readonly', (s) => s.getAll());
+        const clips = await tx(['clips'], 'readonly', (s) => s.getAll());
+        const points = await tx(['startPoints'], 'readonly', (s) => s.getAll());
+        const startPoints = {};
+        points.forEach((p) => { startPoints[p.trackId] = p.startSec; });
+
+        if (migrateOldStartPoints) {
+          // Startpunten uit de oude opslag eenmalig overnemen
+          let old = null;
+          try { old = JSON.parse(localStorage.getItem(OLD_START_KEY) || 'null'); } catch (e) { old = null; }
+          if (old && typeof old === 'object') {
+            for (const [trackId, sec] of Object.entries(old)) {
+              if (startPoints[trackId] == null) {
+                startPoints[trackId] = Number(sec);
+                await store.setStartPoint(trackId, Number(sec));
+              }
+            }
+            localStorage.removeItem(OLD_START_KEY);
           }
         }
-        localStorage.removeItem(OLD_START_KEY);
-      }
-      return { categories, clips, startPoints };
-    },
-    getFile(clip) {
-      return tx(['files'], 'readonly', (s) => s.get(clip.id));
-    },
-    addCategory(cat) {
-      return tx(['categories'], 'readwrite', (s) => { s.put(cat); });
-    },
-    updateCategory(id, fields) {
-      return tx(['categories'], 'readwrite', (s) => {
-        const req = s.get(id);
-        req.onsuccess = () => { if (req.result) s.put({ ...req.result, ...fields }); };
-      });
-    },
-    async deleteCategory(id) {
-      const clips = (await tx(['clips'], 'readonly', (s) => s.getAll())).filter((c) => c.categoryId === id);
-      return tx(['categories', 'clips', 'files'], 'readwrite', (cats, cl, files) => {
-        cats.delete(id);
-        clips.forEach((c) => { cl.delete(c.id); files.delete(c.id); });
-      });
-    },
-    addClip(clip, file) {
-      return tx(['clips', 'files'], 'readwrite', (cl, files) => {
-        cl.put(clip);
-        if (file) files.put(file, clip.id); // Spotify-knoppen hebben geen bestand
-      });
-    },
-    deleteClip(clip) {
-      return tx(['clips', 'files'], 'readwrite', (cl, files) => {
-        cl.delete(clip.id);
-        files.delete(clip.id);
-      });
-    },
-    setStartPoint(trackId, startSec) {
-      return tx(['startPoints'], 'readwrite', (s) => { s.put({ trackId, startSec }); });
-    },
-    // Lezen en schrijven in één transactie, zodat gelijktijdige wijzigingen elkaar niet overschrijven
-    updateClip(id, fields) {
-      return tx(['clips'], 'readwrite', (s) => {
-        const req = s.get(id);
-        req.onsuccess = () => { if (req.result) s.put({ ...req.result, ...fields }); };
-      });
-    },
-  };
+        return { categories, clips, startPoints };
+      },
+      getFile(clip) {
+        return tx(['files'], 'readonly', (s) => s.get(clip.id));
+      },
+      putFile(id, blob) {
+        return tx(['files'], 'readwrite', (s) => { s.put(blob, id); });
+      },
+      addCategory(cat) {
+        return tx(['categories'], 'readwrite', (s) => { s.put({ id: cat.id, name: cat.name, position: cat.position }); });
+      },
+      updateCategory(id, fields) {
+        return tx(['categories'], 'readwrite', (s) => {
+          const req = s.get(id);
+          req.onsuccess = () => { if (req.result) s.put({ ...req.result, ...fields }); };
+        });
+      },
+      async deleteCategory(id) {
+        const clips = (await tx(['clips'], 'readonly', (s) => s.getAll())).filter((c) => c.categoryId === id);
+        return tx(['categories', 'clips', 'files'], 'readwrite', (cats, cl, files) => {
+          cats.delete(id);
+          clips.forEach((c) => { cl.delete(c.id); files.delete(c.id); });
+        });
+      },
+      addClip(clip, file) {
+        return tx(['clips', 'files'], 'readwrite', (cl, files) => {
+          cl.put(clip);
+          if (file) files.put(file, clip.id); // Spotify-knoppen hebben geen bestand
+        });
+      },
+      deleteClip(clip) {
+        return tx(['clips', 'files'], 'readwrite', (cl, files) => {
+          cl.delete(clip.id);
+          files.delete(clip.id);
+        });
+      },
+      setStartPoint(trackId, startSec) {
+        return tx(['startPoints'], 'readwrite', (s) => { s.put({ trackId, startSec }); });
+      },
+      // Lezen en schrijven in één transactie, zodat gelijktijdige wijzigingen elkaar niet overschrijven
+      updateClip(id, fields) {
+        return tx(['clips'], 'readwrite', (s) => {
+          const req = s.get(id);
+          req.onsuccess = () => { if (req.result) s.put({ ...req.result, ...fields }); };
+        });
+      },
 
-  /* ================= Online: Supabase ================= */
+      // Kopie gelijkzetten met wat online staat; bestanden van verwijderde fragmenten opruimen
+      async replaceAll(data) {
+        await tx(['categories', 'clips', 'startPoints'], 'readwrite', (cats, cl, sp) => {
+          cats.clear(); cl.clear(); sp.clear();
+          data.categories.forEach((c) => cats.put(c));
+          data.clips.forEach((c) => cl.put(c));
+          Object.entries(data.startPoints).forEach(([trackId, startSec]) => sp.put({ trackId, startSec }));
+        });
+        const keep = new Set(data.clips.map((c) => c.id));
+        await tx(['files'], 'readwrite', (files) => {
+          const req = files.getAllKeys();
+          req.onsuccess = () => req.result.forEach((k) => { if (!keep.has(k)) files.delete(k); });
+        });
+      },
 
-  let session = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
+      // Wachtrij met wijzigingen die nog online moeten (alleen bij de kopie van de online opslag)
+      enqueue(op, args) {
+        return tx(['queue'], 'readwrite', (q) => { q.add({ op, args }); });
+      },
+      dequeue(key) {
+        return tx(['queue'], 'readwrite', (q) => { q.delete(key); });
+      },
+      queueCount() {
+        return tx(['queue'], 'readonly', (q) => q.count());
+      },
+      async queueEntries() {
+        const db = await openDb();
+        return new Promise((resolve, reject) => {
+          const out = [];
+          const t = db.transaction(['queue'], 'readonly');
+          const req = t.objectStore('queue').openCursor();
+          req.onsuccess = () => {
+            const cursor = req.result;
+            if (!cursor) return;
+            out.push({ key: cursor.key, op: cursor.value.op, args: cursor.value.args });
+            cursor.continue();
+          };
+          t.oncomplete = () => resolve(out);
+          t.onerror = () => reject(t.error);
+        });
+      },
+      async destroy() {
+        if (dbPromise) (await dbPromise.catch(() => null))?.close();
+        dbPromise = null;
+        await new Promise((resolve) => {
+          const req = indexedDB.deleteDatabase(dbName);
+          req.onsuccess = req.onerror = req.onblocked = () => resolve();
+        });
+      },
+    };
+    return store;
+  }
+
+  const local = idbStore('omniplayer', { migrateOldStartPoints: true });
+
+  /* ================= Supabase: sessie ================= */
+
+  function readStoredSession() {
+    try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (e) { return null; }
+  }
+
+  let session = readStoredSession();
 
   function saveSession(data) {
     session = data;
@@ -134,13 +229,23 @@
   }
 
   async function authFetch(path, body) {
-    const res = await fetch(`${SB_URL}/auth/v1${path}`, {
-      method: 'POST',
-      headers: { apikey: SB_KEY, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    let res;
+    try {
+      res = await fetch(`${SB_URL}/auth/v1${path}`, {
+        method: 'POST',
+        headers: { apikey: SB_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    } catch (err) {
+      throw retryable('Online opslag is niet bereikbaar. Controleer je internetverbinding.');
+    }
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.msg || data.error_description || data.message || `Fout ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(data.msg || data.error_description || data.message || `Fout ${res.status}`);
+      err.status = res.status;
+      err.code = data.error_code || data.code || '';
+      throw err;
+    }
     return data;
   }
 
@@ -153,10 +258,11 @@
     };
   }
 
-  // Na de inloglink of Google komt Supabase terug met #access_token=... in de adresbalk
+  // Na de inloglink komt Supabase terug met #access_token=... in de adresbalk
   async function readRedirect() {
-    if (!window.location.hash.includes('access_token') && !window.location.hash.includes('error')) return null;
-    const params = new URLSearchParams(window.location.hash.slice(1));
+    const hash = window.location.hash;
+    if (!hash.includes('access_token') && !hash.includes('error')) return null;
+    const params = new URLSearchParams(hash.slice(1));
     window.history.replaceState({}, '', window.location.pathname + window.location.search);
     if (params.get('error')) {
       return `Inloggen mislukt: ${params.get('error_description') || params.get('error')}`;
@@ -172,50 +278,117 @@
     return null;
   }
 
-  async function accessToken() {
-    if (!session) throw new Error('Niet ingelogd.');
-    if (Date.now() > session.expires_at - 60000) {
-      try {
-        const data = await authFetch('/token?grant_type=refresh_token', { refresh_token: session.refresh_token });
-        saveSession({ ...sessionFrom(data), user: session.user });
-      } catch (err) {
-        saveSession(null);
-        throw new Error('Je sessie is verlopen. Log opnieuw in.');
-      }
+  const sessionExpired = () => retryable('Je sessie is verlopen. Log opnieuw in.', { expired: true });
+
+  // Een ander tabblad kan de sessie al vernieuwd (of uitgelogd) hebben; neem die over
+  function adoptStoredSession() {
+    const stored = readStoredSession();
+    if (!stored) { session = null; return; }
+    if (!session || stored.user?.id === session.user?.id) session = stored;
+  }
+
+  // Vernieuwen gebeurt één keer tegelijk, ook over tabbladen heen (Web Locks).
+  // Supabase geeft bij elke vernieuwing een nieuw refresh-token; twee tegelijk kan je uitloggen.
+  let refreshing = null;
+
+  async function refreshSession() {
+    adoptStoredSession(); // binnen het slot opnieuw lezen
+    if (!session) throw sessionExpired();
+    if (Date.now() < session.expires_at - 60000) return;
+    const used = session.refresh_token;
+    let res;
+    try {
+      res = await fetch(`${SB_URL}/auth/v1/token?grant_type=refresh_token`, {
+        method: 'POST',
+        headers: { apikey: SB_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: used }),
+      });
+    } catch (err) {
+      // Geen verbinding: sessie bewaren, later opnieuw proberen
+      throw retryable('Online opslag is niet bereikbaar.');
     }
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      saveSession({ ...sessionFrom(data), user: session.user });
+      return;
+    }
+    if (res.status >= 500 || res.status === 429) throw retryable('Online opslag is even niet bereikbaar.');
+    // Afgewezen. Misschien was een ander tabblad net eerder: dan staat er een nieuwere sessie.
+    adoptStoredSession();
+    if (session && session.refresh_token !== used) return;
+    saveSession(null);
+    throw sessionExpired();
+  }
+
+  async function accessToken() {
+    adoptStoredSession();
+    if (!session) throw sessionExpired();
+    if (Date.now() < session.expires_at - 60000) return session.access_token;
+    if (!refreshing) {
+      const run = () => refreshSession();
+      refreshing = (navigator.locks ? navigator.locks.request('omniplayer-supabase-vernieuwen', run) : run())
+        .finally(() => { refreshing = null; });
+    }
+    await refreshing;
+    if (!session) throw sessionExpired();
     return session.access_token;
   }
 
-  async function sb(path, { method = 'GET', body, headers = {}, raw = false } = {}) {
+  async function sb(path, { method = 'GET', body, headers = {}, raw = false, timeout = 0 } = {}) {
     const token = await accessToken();
-    const res = await fetch(`${SB_URL}${path}`, {
-      method,
-      headers: {
-        apikey: SB_KEY,
-        Authorization: `Bearer ${token}`,
-        ...(body && !(body instanceof Blob) ? { 'Content-Type': 'application/json' } : {}),
-        ...headers,
-      },
-      body: body instanceof Blob || body == null ? body : JSON.stringify(body),
-    });
+    const controller = timeout ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeout) : null;
+    let res;
+    try {
+      res = await fetch(`${SB_URL}${path}`, {
+        method,
+        headers: {
+          apikey: SB_KEY,
+          Authorization: `Bearer ${token}`,
+          ...(body && !(body instanceof Blob) ? { 'Content-Type': 'application/json' } : {}),
+          ...headers,
+        },
+        body: body instanceof Blob || body == null ? body : JSON.stringify(body),
+        signal: controller ? controller.signal : undefined,
+      });
+    } catch (err) {
+      throw retryable('Online opslag is niet bereikbaar.');
+    } finally {
+      clearTimeout(timer);
+    }
     if (!res.ok) {
       const text = await res.text().catch(() => '');
       let msg = text;
       try { const j = JSON.parse(text); msg = j.message || j.msg || j.error || text; } catch (e) { /* tekst */ }
-      throw new Error(`Online opslag: ${msg || 'fout ' + res.status}`);
+      msg = `Online opslag: ${msg || 'fout ' + res.status}`;
+      if (res.status === 401) {
+        if (session) session.expires_at = 0; // volgende keer eerst vernieuwen
+        throw retryable(msg);
+      }
+      if (res.status >= 500 || res.status === 429 || res.status === 408) throw retryable(msg);
+      throw Object.assign(new Error(msg), { status: res.status });
     }
     if (raw) return res;
     return res.status === 204 ? null : res.json().catch(() => null);
   }
 
-  const filePath = (clipId) => `${session.user.id}/${clipId}`;
+  /* ================= Supabase: gegevens ================= */
+
+  const userId = () => {
+    if (!session || !session.user) throw sessionExpired();
+    return session.user.id;
+  };
+  const filePath = (clipId) => `${userId()}/${clipId}`;
+  // Opnieuw versturen mag geen dubbele regels geven: bestaat het id al, dan wordt het bijgewerkt
+  const UPSERT = { Prefer: 'resolution=merge-duplicates,return=minimal' };
 
   const cloud = {
     async load() {
+      const opts = { timeout: LOAD_TIMEOUT_MS };
       const [cats, clips, points] = await Promise.all([
-        sb('/rest/v1/categories?select=id,name,position&order=position'),
-        sb('/rest/v1/clips?select=id,category_id,kind,track_id,start_sec,name,position,mime_type,size_bytes&order=position'),
-        sb('/rest/v1/start_points?select=track_id,start_sec'),
+        sb('/rest/v1/categories?select=id,name,position&order=position', opts),
+        sb('/rest/v1/clips?select=id,category_id,kind,track_id,start_sec,name,position,mime_type,size_bytes&order=position', opts),
+        sb('/rest/v1/start_points?select=track_id,start_sec', opts),
       ]);
       const startPoints = {};
       points.forEach((p) => { startPoints[p.track_id] = p.start_sec; });
@@ -236,46 +409,54 @@
     addCategory(cat) {
       return sb('/rest/v1/categories', {
         method: 'POST',
-        body: { id: cat.id, name: cat.name, position: cat.position, user_id: session.user.id },
-        headers: { Prefer: 'return=minimal' },
+        body: { id: cat.id, name: cat.name, position: cat.position, user_id: userId() },
+        headers: UPSERT,
       });
     },
     updateCategory(id, fields) {
+      const body = {};
+      if ('name' in fields) body.name = fields.name;
+      if ('position' in fields) body.position = fields.position;
       return sb(`/rest/v1/categories?id=eq.${encodeURIComponent(id)}`, {
-        method: 'PATCH', body: fields, headers: { Prefer: 'return=minimal' },
+        method: 'PATCH', body, headers: { Prefer: 'return=minimal' },
       });
     },
     async deleteCategory(id) {
-      const clips = await sb(`/rest/v1/clips?select=id&category_id=eq.${encodeURIComponent(id)}`);
+      const clips = await sb(`/rest/v1/clips?select=id,kind&category_id=eq.${encodeURIComponent(id)}`);
       await Promise.all(clips.map((c) => cloud.deleteClip(c)));
       return sb(`/rest/v1/categories?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
     },
     async addClip(clip, file) {
+      const type = [clip.type, file && file.type].find((t) => t && t.startsWith('audio/')) || 'audio/mpeg';
       // Eerst het bestand (als er een is), dan de regel in de database
       if (file) await sb(`/storage/v1/object/${BUCKET}/${filePath(clip.id)}`, {
         method: 'POST',
         body: file,
-        headers: { 'Content-Type': file.type || 'application/octet-stream', 'x-upsert': 'true' },
+        headers: { 'Content-Type': type, 'x-upsert': 'true' },
       });
       return sb('/rest/v1/clips', {
         method: 'POST',
         body: {
           id: clip.id, category_id: clip.categoryId, name: clip.name, position: clip.position,
           kind: clip.kind || 'file', track_id: clip.trackId || null, start_sec: clip.startSec ?? null,
-          mime_type: clip.type, size_bytes: clip.size, user_id: session.user.id,
+          mime_type: file ? type : null, size_bytes: clip.size || 0, user_id: userId(),
         },
-        headers: { Prefer: 'return=minimal' },
+        headers: UPSERT,
       });
     },
     async deleteClip(clip) {
       await sb(`/rest/v1/clips?id=eq.${encodeURIComponent(clip.id)}`, { method: 'DELETE' });
-      if (clip.kind !== 'spotify') await sb(`/storage/v1/object/${BUCKET}/${filePath(clip.id)}`, { method: 'DELETE' }).catch(() => {});
+      if (clip.kind !== 'spotify') {
+        await sb(`/storage/v1/object/${BUCKET}/${filePath(clip.id)}`, { method: 'DELETE' })
+          .catch((err) => { if (isRetryable(err)) throw err; }); // bestand bestond al niet meer: prima
+      }
     },
     updateClip(id, fields) {
       // Van app-namen naar kolomnamen in de database
       const body = {};
       if ('position' in fields) body.position = fields.position;
       if ('categoryId' in fields) body.category_id = fields.categoryId;
+      if ('name' in fields) body.name = fields.name;
       return sb(`/rest/v1/clips?id=eq.${encodeURIComponent(id)}`, {
         method: 'PATCH', body, headers: { Prefer: 'return=minimal' },
       });
@@ -283,11 +464,200 @@
     setStartPoint(trackId, startSec) {
       return sb('/rest/v1/start_points?on_conflict=user_id,track_id', {
         method: 'POST',
-        body: { user_id: session.user.id, track_id: trackId, start_sec: startSec },
-        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: { user_id: userId(), track_id: trackId, start_sec: startSec },
+        headers: UPSERT,
       });
     },
   };
+
+  /* ================= Online met kopie en wachtrij ================= */
+
+  let cache = null;       // kopie op deze computer voor het ingelogde account
+  let currentUser = null; // { id, email }, blijft bekend als de sessie verloopt
+  let online = false;     // laatste contact met Supabase gelukt
+  let pending = 0;        // aantal wijzigingen in de wachtrij
+  let lastError = null;
+  let retryTimer = null;
+
+  const cacheName = (uid) => `omniplayer-kopie-${uid}`;
+
+  function emit() {
+    window.dispatchEvent(new CustomEvent('omnistore-status', { detail: status() }));
+  }
+
+  function setOnline(ok, err) {
+    online = ok;
+    lastError = ok ? null : err || null;
+    emit();
+  }
+
+  function scheduleRetry() {
+    if (retryTimer || !cache) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      flush().then(() => { if (pending) scheduleRetry(); });
+    }, RETRY_MS);
+  }
+
+  // Wijzigingen uit de wachtrij in volgorde online zetten. Stopt bij de eerste die (nog) niet lukt.
+  let flushing = null;
+  function flush() {
+    if (!cache) return Promise.resolve();
+    if (flushing) return flushing;
+    flushing = (async () => {
+      const entries = await cache.queueEntries();
+      let stoppedOn = null;
+      for (const entry of entries) {
+        try {
+          await cloud[entry.op](...entry.args);
+        } catch (err) {
+          if (isRetryable(err)) { stoppedOn = err; break; }
+          // Deze wijziging wordt door Supabase geweigerd; overslaan zodat de rest niet vastloopt
+          console.error('[Omniplayer] wijziging kon niet online worden gezet en is overgeslagen:', entry.op, err);
+          lastError = err;
+        }
+        await cache.dequeue(entry.key);
+      }
+      pending = await cache.queueCount();
+      if (stoppedOn) setOnline(false, stoppedOn);
+      else setOnline(true);
+    })()
+      .catch((err) => { console.error('[Omniplayer] wachtrij verwerken mislukt:', err); })
+      .finally(() => { flushing = null; });
+    return flushing;
+  }
+
+  // Bij schrijven geen DOM-elementen meegeven; alleen wat online nodig is
+  function plainArgs(name, args) {
+    if (name === 'deleteClip') return [{ id: args[0].id, kind: args[0].kind }];
+    return args;
+  }
+
+  const synced = {
+    async load() {
+      cache = idbStore(cacheName(currentUser.id), { withQueue: true });
+      pending = await cache.queueCount();
+      if (pending) await flush();
+      if (!pending) {
+        try {
+          const data = await cloud.load();
+          await cache.replaceAll(data);
+          setOnline(true);
+          return data;
+        } catch (err) {
+          console.error('[Omniplayer] online laden mislukt, kopie op deze computer wordt gebruikt:', err);
+          setOnline(false, err);
+        }
+      }
+      scheduleRetry();
+      return cache.load();
+    },
+    async getFile(clip) {
+      const copy = await cache.getFile(clip);
+      if (copy) return copy;
+      const blob = await cloud.getFile(clip);
+      await cache.putFile(clip.id, blob).catch(() => {}); // vol of geweigerd: dan de volgende keer opnieuw downloaden
+      return blob;
+    },
+  };
+
+  ['addCategory', 'updateCategory', 'deleteCategory', 'addClip', 'deleteClip', 'setStartPoint', 'updateClip']
+    .forEach((name) => {
+      synced[name] = async (...args) => {
+        const data = plainArgs(name, args);
+        await cache[name](...data); // eerst de kopie, zodat de wijziging nooit verloren gaat
+        if (pending > 0 || !online) {
+          // Er wachten al wijzigingen: achteraan aansluiten, zodat de volgorde klopt
+          await cache.enqueue(name, data);
+          pending++;
+          emit();
+          flush().then(() => { if (pending) scheduleRetry(); });
+          return;
+        }
+        try {
+          await cloud[name](...data);
+        } catch (err) {
+          if (!isRetryable(err)) throw err;
+          await cache.enqueue(name, data);
+          pending++;
+          setOnline(false, err);
+          scheduleRetry();
+        }
+      };
+    });
+
+  window.addEventListener('online', () => { if (cache) flush(); });
+
+  /* ================= Lokale gegevens overzetten naar online ================= */
+
+  const migratedKey = () => MIGRATED_PREFIX + (currentUser ? currentUser.id : '');
+
+  // Hoeveel staat er in deze browser dat nog niet online is gezet? null = niets te doen
+  async function localSummary() {
+    if (backend !== synced || !currentUser || localStorage.getItem(migratedKey())) return null;
+    const data = await local.load();
+    if (!data.clips.length) return null;
+    return { clips: data.clips.length, categories: new Set(data.clips.map((c) => c.categoryId)).size };
+  }
+
+  function skipMigration() {
+    localStorage.setItem(migratedKey(), 'overgeslagen');
+  }
+
+  // Zet categorieën, fragmenten en startpunten uit deze browser online. Categorieën met dezelfde naam
+  // worden samengevoegd. Al overgezette fragmenten worden overgeslagen, dus opnieuw proberen kan veilig.
+  async function migrateLocal(onProgress = () => {}) {
+    if (backend !== synced) throw new Error('Log eerst in.');
+    const data = await local.load();
+    const existing = await cloud.load();
+
+    const catByName = new Map(existing.categories.map((c) => [c.name.trim().toLowerCase(), c.id]));
+    let nextCatPos = existing.categories.reduce((m, c) => Math.max(m, c.position), -1) + 1;
+    const lastPos = new Map();
+    existing.clips.forEach((c) => lastPos.set(c.categoryId, Math.max(lastPos.get(c.categoryId) ?? -1, c.position)));
+    const existingClipIds = new Set(existing.clips.map((c) => c.id));
+
+    const catMap = new Map();
+    for (const cat of data.categories.slice().sort((a, b) => a.position - b.position)) {
+      const key = cat.name.trim().toLowerCase();
+      if (catByName.has(key)) { catMap.set(cat.id, catByName.get(key)); continue; }
+      const id = UUID_RE.test(cat.id) ? cat.id : newId();
+      await cloud.addCategory({ id, name: cat.name, position: nextCatPos++ });
+      catByName.set(key, id);
+      catMap.set(cat.id, id);
+    }
+
+    const clips = data.clips.slice().sort((a, b) => a.position - b.position);
+    const failed = [];
+    let done = 0;
+    for (const clip of clips) {
+      const id = UUID_RE.test(clip.id) ? clip.id : newId();
+      const categoryId = catMap.get(clip.categoryId);
+      if (categoryId && !existingClipIds.has(id)) {
+        try {
+          const file = clip.kind === 'spotify' ? null : await local.getFile(clip);
+          if (clip.kind !== 'spotify' && !file) throw new Error('bestand ontbreekt');
+          if (file && file.size > MAX_FILE_BYTES) throw new Error('groter dan 50 MB');
+          const position = (lastPos.get(categoryId) ?? -1) + 1;
+          await cloud.addClip({ ...clip, id, categoryId, position, size: file ? file.size : 0 }, file);
+          lastPos.set(categoryId, position);
+        } catch (err) {
+          failed.push(`${clip.name}: ${err.message}`);
+          if (isRetryable(err)) break; // verbinding weg: stoppen, later opnieuw
+        }
+      }
+      onProgress(++done, clips.length);
+    }
+
+    for (const [trackId, startSec] of Object.entries(data.startPoints)) {
+      if (existing.startPoints[trackId] == null) {
+        await cloud.setStartPoint(trackId, startSec).catch((err) => failed.push(`startpunt: ${err.message}`));
+      }
+    }
+
+    if (!failed.length) localStorage.setItem(migratedKey(), new Date().toISOString());
+    return { total: clips.length, failed };
+  }
 
   /* ================= Publieke functies ================= */
 
@@ -298,26 +668,32 @@
     if (cloudConfigured()) {
       try {
         loginMessage = await readRedirect();
-        if (session) {
-          await accessToken(); // vernieuwt zo nodig, of logt uit als dat niet lukt
-          backend = cloud;
-        }
       } catch (err) {
-        loginMessage = err.message;
-        backend = local;
+        loginMessage = 'Inloggen mislukt: online opslag is niet bereikbaar.';
+      }
+      if (session && session.user) {
+        currentUser = session.user;
+        backend = synced;
+        try {
+          return await synced.load();
+        } catch (err) {
+          // Ook de kopie is niet te lezen: val terug op deze browser, zodat de app blijft werken
+          console.error('[Omniplayer] laden mislukt:', err);
+          loginMessage = `${err.message} Je werkt nu met de opslag in deze browser.`;
+          backend = local;
+          currentUser = null;
+          cache = null;
+        }
       }
     }
-    try {
-      return await backend.load();
-    } catch (err) {
-      // Online laden mislukt: val terug op deze browser, zodat de app blijft werken
-      if (backend === cloud) {
-        loginMessage = `${err.message} Je werkt nu met de opslag in deze browser.`;
-        backend = local;
-        return local.load();
-      }
-      throw err;
-    }
+    return local.load();
+  }
+
+  function status() {
+    if (backend !== synced) return { mode: 'local', pending: 0, error: null, user: null };
+    let mode = online ? 'online' : 'offline';
+    if (!session || (lastError && lastError.expired)) mode = 'expired';
+    return { mode, pending, error: lastError ? lastError.message : null, user: currentUser };
   }
 
   const call = (name) => (...args) => backend[name](...args);
@@ -325,6 +701,8 @@
   window.OmniStore = {
     ready: init(),
     newId,
+    audioType,
+    maxFileBytes: MAX_FILE_BYTES,
     getFile: call('getFile'),
     addCategory: call('addCategory'),
     updateCategory: call('updateCategory'),
@@ -337,12 +715,26 @@
     // Accountinformatie voor de interface
     cloudConfigured,
     loginMethods: config.loginMethods || ['email'],
-    isCloud: () => backend === cloud,
-    user: () => (backend === cloud && session ? session.user : null),
+    isCloud: () => backend === synced,
+    user: () => (backend === synced ? currentUser : null),
+    status,
     loginMessage: () => loginMessage,
+    retryNow: () => flush(),
+    localSummary,
+    migrateLocal,
+    skipMigration,
 
+    // Alleen bestaande accounts kunnen inloggen. Nieuwe accounts maakt de beheerder aan in Supabase.
     async signInWithEmail(email) {
-      await authFetch(`/otp?redirect_to=${encodeURIComponent(REDIRECT)}`, { email, create_user: true });
+      try {
+        await authFetch(`/otp?redirect_to=${encodeURIComponent(REDIRECT)}`, { email, create_user: false });
+      } catch (err) {
+        if (err.status === 429) throw new Error('Te veel inlogpogingen. Wacht even en probeer het later opnieuw.');
+        if (err.status === 422 || err.status === 400 || /signup|not allowed|otp_disabled/i.test(`${err.code} ${err.message}`)) {
+          throw new Error('Dit e-mailadres heeft geen toegang. Alleen accounts die de beheerder heeft aangemaakt, kunnen inloggen.');
+        }
+        throw err;
+      }
     },
     signInWithGoogle() {
       window.location.href = `${SB_URL}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(REDIRECT)}`;
@@ -355,6 +747,8 @@
         }).catch(() => {});
       }
       saveSession(null);
+      // De kopie op deze computer weggooien, zodat een volgende gebruiker je bestanden niet ziet
+      if (cache) await cache.destroy();
       window.location.reload();
     },
   };

@@ -253,6 +253,7 @@ function createSpotifyClip(meta) {
   const clip = { ...meta, button, wave: null, audio: null };
   attachReorder(clip);
   button.addEventListener('click', () => {
+    if (editMode) return openPadDialog(clip);
     if (window.OmniSpotify.playingId() === clip.trackId) {
       window.OmniSpotify.stop();
       return;
@@ -307,7 +308,7 @@ function createClip(file, meta) {
   label.textContent = name;
   button.append(wave, label);
 
-  const clip = { ...meta, url, audio, button, wave, peaks: null };
+  const clip = { ...meta, url, audio, source, button, wave, peaks: null };
   attachReorder(clip);
 
   // Golfvorm berekenen op de achtergrond; het afspelen werkt ook zonder golfvorm
@@ -319,7 +320,7 @@ function createClip(file, meta) {
     })
     .catch(() => {});
 
-  button.addEventListener('click', () => toggleClip(clip));
+  button.addEventListener('click', () => (editMode ? openPadDialog(clip) : toggleClip(clip)));
   audio.addEventListener('play', () => {
     activeClip = clip;
     setPlayingState(clip, true);
@@ -359,10 +360,16 @@ async function addFiles(fileList) {
   const cat = activeCategory();
   if (!cat) return;
   let skipped = 0;
+  const tooBig = [];
   const saves = [];
   for (const file of fileList) {
     if (!isAudio(file)) {
       skipped++;
+      continue;
+    }
+    // Online opslag accepteert bestanden tot 50 MB
+    if (OmniStore.isCloud() && file.size > OmniStore.maxFileBytes) {
+      tooBig.push(file.name);
       continue;
     }
     const meta = {
@@ -370,7 +377,7 @@ async function addFiles(fileList) {
       categoryId: cat.id,
       name: file.name.replace(/\.[^.]+$/, ''),
       position: cat.clips.reduce((max, c) => Math.max(max, c.position), -1) + 1,
-      type: file.type || '',
+      type: OmniStore.audioType(file),
       size: file.size,
     };
     cat.clips.push(createClip(file, meta));
@@ -380,7 +387,11 @@ async function addFiles(fileList) {
     }));
   }
   renderPads();
-  const skippedText = skipped ? `${skipped} bestand(en) overgeslagen: geen ondersteund audioformaat. ` : '';
+  let skippedText = skipped ? `${skipped} bestand(en) overgeslagen: geen ondersteund audioformaat. ` : '';
+  if (tooBig.length) {
+    const mb = Math.round(OmniStore.maxFileBytes / 1024 / 1024);
+    skippedText += `Te groot voor online opslag (meer dan ${mb} MB): ${tooBig.join(', ')}. `;
+  }
   if (!saves.length) return showMessage(skippedText);
 
   showMessage(`${skippedText}Opslaan...`);
@@ -461,25 +472,130 @@ viewToggle.addEventListener('click', () => {
   allClips().forEach(drawWave);
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') stopAll();
+  // Escape in het bewerkvenster sluit alleen het venster
+  if (e.key === 'Escape' && !padDialog.open) stopAll();
+});
+
+/* ---------- Bewerken: knoppen hernoemen of verwijderen, categorieën beheren ---------- */
+
+const editToggle = document.getElementById('editToggle');
+const editBar = document.getElementById('editBar');
+const renameCategoryBtn = document.getElementById('renameCategory');
+const deleteCategoryBtn = document.getElementById('deleteCategory');
+const padDialog = document.getElementById('padDialog');
+const padNameEl = document.getElementById('padName');
+let editMode = false;
+let dialogClip = null;
+
+editToggle.addEventListener('click', () => {
+  editMode = !editMode;
+  editToggle.setAttribute('aria-pressed', String(editMode));
+  editToggle.textContent = editMode ? 'Klaar' : 'Bewerken';
+  editBar.hidden = !editMode;
+  padsEl.classList.toggle('editing', editMode);
+});
+
+// Stopt fragmenten en geeft hun geheugen vrij
+function releaseClips(clips) {
+  clips.forEach((clip) => {
+    if (clip.audio) clip.audio.pause();
+    if (clip.source) clip.source.disconnect();
+    if (clip.url) URL.revokeObjectURL(clip.url);
+    if (activeClip === clip) activeClip = null;
+  });
+  if (clips.some((c) => isSpotify(c) && c.trackId === window.OmniSpotify.playingId())) {
+    window.OmniSpotify.stop();
+  }
+}
+
+function openPadDialog(clip) {
+  dialogClip = clip;
+  padNameEl.value = clip.name;
+  padDialog.returnValue = '';
+  padDialog.showModal();
+  padNameEl.select();
+}
+
+padDialog.addEventListener('close', () => {
+  const clip = dialogClip;
+  dialogClip = null;
+  if (!clip) return;
+  if (padDialog.returnValue === 'save') {
+    renameClip(clip, padNameEl.value.trim());
+    clip.button.focus();
+  } else if (padDialog.returnValue === 'delete') {
+    if (deleteOneClip(clip)) editToggle.focus();
+    else clip.button.focus();
+  } else {
+    clip.button.focus();
+  }
+});
+
+function renameClip(clip, name) {
+  if (!name || name === clip.name) return;
+  clip.name = name;
+  clip.button.querySelector('.label').textContent = name;
+  if (isSpotify(clip)) clip.button.setAttribute('aria-label', `${name} (Spotify, 30 seconden)`);
+  persist(OmniStore.updateClip(clip.id, { name }), `De nieuwe naam "${name}"`);
+}
+
+function deleteOneClip(clip) {
+  const ok = window.confirm(`"${clip.name}" verwijderen? Dit kan niet ongedaan worden gemaakt.`);
+  if (!ok) return false;
+  const cat = state.categories.find((c) => c.id === clip.categoryId);
+  if (cat) cat.clips = cat.clips.filter((c) => c !== clip);
+  releaseClips([clip]);
+  renderPads();
+  persist(OmniStore.deleteClip(clip), `Het verwijderen van "${clip.name}"`);
+  return true;
+}
+
+renameCategoryBtn.addEventListener('click', () => {
+  const cat = activeCategory();
+  if (!cat) return;
+  const name = window.prompt('Nieuwe naam van de categorie:', cat.name);
+  if (!name || !name.trim() || name.trim() === cat.name) return;
+  cat.name = name.trim();
+  render();
+  persist(OmniStore.updateCategory(cat.id, { name: cat.name }), `De categorienaam "${cat.name}"`);
+});
+
+deleteCategoryBtn.addEventListener('click', () => {
+  const cat = activeCategory();
+  if (!cat) return;
+  const n = cat.clips.length;
+  const ok = window.confirm(
+    n
+      ? `Categorie "${cat.name}" met ${n} fragment(en) verwijderen? Dit kan niet ongedaan worden gemaakt.`
+      : `Categorie "${cat.name}" verwijderen?`
+  );
+  if (!ok) return;
+  releaseClips(cat.clips);
+  state.categories = state.categories.filter((c) => c !== cat);
+  persist(OmniStore.deleteCategory(cat.id), `Het verwijderen van "${cat.name}"`);
+
+  // Er moet altijd minstens één categorie zijn
+  if (!state.categories.length) {
+    const fresh = { id: OmniStore.newId(), name: 'Algemeen', position: 0 };
+    state.categories.push({ ...fresh, clips: [] });
+    persist(OmniStore.addCategory(fresh), 'De categorie Algemeen');
+  }
+  state.activeId = state.categories[0].id;
+  localStorage.setItem(ACTIVE_KEY, state.activeId);
+  render();
+  showMessage(`Categorie "${cat.name}" is verwijderd.`);
 });
 
 clearCategoryBtn.addEventListener('click', () => {
   const cat = activeCategory();
   if (!cat || !cat.clips.length) return;
-  // Fragmenten worden nu ook uit de opslag verwijderd, dus eerst bevestigen
+  // Fragmenten worden ook uit de opslag verwijderd, dus eerst bevestigen
   const ok = window.confirm(
     `Alle ${cat.clips.length} fragment(en) in "${cat.name}" verwijderen? Dit kan niet ongedaan worden gemaakt.`
   );
   if (!ok) return;
   const removed = cat.clips;
-  removed.forEach((clip) => {
-    if (clip.audio) clip.audio.pause();
-    if (clip.url) URL.revokeObjectURL(clip.url);
-  });
-  if (removed.some((c) => isSpotify(c) && c.trackId === window.OmniSpotify.playingId())) {
-    window.OmniSpotify.stop();
-  }
+  releaseClips(removed);
   cat.clips = [];
   renderPads();
   showMessage('');

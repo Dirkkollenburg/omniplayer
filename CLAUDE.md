@@ -12,6 +12,10 @@ Repository: https://github.com/Dirkkollenburg/omniplayer
   - `style.css`: stijl (donker, blauwgrijze knoppen, amber accent, DM Serif Display voor koppen)
   - `app.js`: fragmenten, categorieën, golfvormen, afspeelstreep
   - `spotify.js`: Spotify-login (PKCE), zoeken, Web Playback SDK, 30 seconden afspelen
+  - `storage.js`: opslag (IndexedDB lokaal, of Supabase met een kopie en wachtrij op deze computer)
+  - `account.js`: account-paneel, inloggen met e-mail, lokale gegevens overzetten
+  - `config.js`: Supabase-URL en publieke (publishable) sleutel
+- `supabase/`: SQL voor Supabase (schema, RLS, bucketlimieten). Wordt niet gepubliceerd.
 - `netlify.toml`: publiceert `site`. Nooit `.` publiceren, want dan wordt alles openbaar.
 - `README.md`: uitleg voor de gebruiker.
 - `.claude/`: lokale skills. Staat in `.gitignore`, hoort niet in de repository.
@@ -20,7 +24,7 @@ Repository: https://github.com/Dirkkollenburg/omniplayer
 - Wijzig alleen bestanden in `site/`, tenzij de gebruiker iets anders vraagt.
 - Geen build-tools, frameworks of npm-pakketten toevoegen zonder overleg. Het project is bewust eenvoudig gehouden.
 - Geen geheimen in de repository. Het Spotify Client ID mag in `site/spotify.js` staan, het Client Secret niet. Spotify-tokens worden alleen in de browser bewaard.
-- `.env`-bestanden horen niet in Git. Supabase-sleutels die later komen, gaan daar in.
+- `.env`-bestanden horen niet in Git. De publieke Supabase-sleutel mag in `site/config.js` staan (er is geen build-stap); de service_role-sleutel nooit.
 - Taal van de UI en teksten: Nederlands.
 - Toegankelijkheid: knoppen moeten een label hebben, focus moet zichtbaar zijn, en "verminder beweging" moet worden gerespecteerd.
 
@@ -36,9 +40,12 @@ Repository: https://github.com/Dirkkollenburg/omniplayer
 - Wijzigingen worden gecommit met een korte, Nederlandse beschrijving.
 - Commit en push alleen als de gebruiker erom vraagt.
 
-## Opslag (nog niet gebouwd)
-- Nu staan fragmenten, categorieën en Spotify-startpunten alleen in de browser van één computer.
-- Het plan is Supabase voor opslag en login. Voor die stap eerst afspreken met de gebruiker welke gegevens worden opgeslagen.
+## Opslag
+- Zonder login: alles in IndexedDB in deze browser.
+- Met login (Supabase, e-mail met inloglink): online, met een kopie per account op deze computer. Lukt online niet, dan werkt de app met de kopie en zet wijzigingen later online.
+- Alleen bestaande accounts kunnen inloggen. Nieuwe aanmeldingen staan uit in Supabase; accounts maakt de beheerder aan.
+- Bestanden: alleen audio, maximaal 50 MB (bucketlimiet in Supabase, ook gecontroleerd in de app).
+- Wijzigingen aan tabellen of regels: nieuw SQL-bestand in `supabase/` met een datum, en `supabase/schema.sql` bijwerken.
 
 ## Testen
 - Er is geen geautomatiseerde test. Controleer wijzigingen in een browser, met name: afspelen, golfvormen, de Spotify-login en de 30 seconden.
