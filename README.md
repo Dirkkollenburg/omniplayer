@@ -11,6 +11,10 @@ Live: https://top2000omniplayer.netlify.app/
   - `style.css`: de stijl
   - `app.js`: fragmenten, categorieën, golfvormen
   - `spotify.js`: Spotify-zoeken, inloggen en afspelen
+  - `storage.js`: opslag in deze browser of online (Supabase)
+  - `account.js`: inloggen en gegevens overzetten naar online opslag
+  - `config.js`: adres en publieke sleutel van Supabase
+- `supabase/`: SQL voor de online opslag. Wordt niet gepubliceerd.
 - `netlify.toml`: Netlify-instellingen. Publiceert de map `site`.
 - `.claude/`: lokale AI-instellingen. Staat niet in de repository.
 
@@ -68,4 +72,6 @@ Je hebt nodig: Git en een GitHub-account met toegang tot deze repository.
 
 - Spotify vereist een Spotify Premium-account voor het afspelen.
 - Privacy-extensies zoals Privacy Badger kunnen de Spotify-speler blokkeren. Zet die voor deze site uit als het niet werkt.
-- Startpunten van Spotify-liedjes en fragmenten worden nu alleen in de browser bewaard. Op een andere computer zijn ze dus niet zichtbaar, totdat er een opslagdienst is toegevoegd.
+- Zonder account blijven fragmenten, categorieën en startpunten in deze browser. Met een account staan ze online en zijn ze op elke computer beschikbaar. Is de online opslag niet bereikbaar, dan werkt de app met de kopie op deze computer en zet hij wijzigingen later online.
+- Alleen accounts die de beheerder in Supabase heeft aangemaakt, kunnen inloggen.
+- Knoppen hernoemen of verwijderen, en categorieën beheren: klik op **Bewerken**.
