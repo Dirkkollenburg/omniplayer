@@ -576,3 +576,27 @@ button.danger:hover { background: #913434; }
   font-weight: 600;
 }
 .blocked-card button:hover { background: var(--amber-hover); }
+
+/* Alles wissen: waarschuwende stijl, bewust anders dan Stop alles */
+.wipe {
+  background: transparent;
+  border-color: #963737;
+  color: #f0b4b4;
+}
+.wipe:hover { background: #3a2226; }
+
+/* Wachtwoordveld met oogje */
+.pw-wrap { position: relative; }
+.pw-wrap input { padding-right: 76px; }
+.pw-toggle {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  padding: 6px;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+}
+.pw-toggle:hover { color: var(--text); background: transparent; }

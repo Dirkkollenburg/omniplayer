@@ -95,6 +95,21 @@
 
   /* ---------- Inlogpagina ---------- */
 
+  // Oogje naast het wachtwoord: laat het wachtwoord zien of verbergen
+  document.querySelectorAll('.pw-toggle').forEach((btn) => {
+    btn.dataset.on = btn.innerHTML;
+    // Doorgestreept oog: het wachtwoord staat nu zichtbaar, klik om te verbergen
+    btn.dataset.off = btn.innerHTML.replace('</svg>', '<line x1="3" y1="3" x2="21" y2="21" stroke="currentColor" stroke-width="2"/></svg>');
+    btn.addEventListener('click', () => {
+      const input = document.getElementById(btn.dataset.for);
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.setAttribute('aria-pressed', String(show));
+      btn.setAttribute('aria-label', show ? 'Verberg wachtwoord' : 'Toon wachtwoord');
+      btn.innerHTML = show ? btn.dataset.off : btn.dataset.on;
+    });
+  });
+
   loginForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     landingMessage.textContent = 'Inloggen...';
