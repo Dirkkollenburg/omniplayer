@@ -65,3 +65,19 @@ create policy "eigen bestanden bijwerken" on storage.objects
   for update to authenticated using (bucket_id = 'clips' and (storage.foldername(name))[1] = auth.uid()::text);
 create policy "eigen bestanden verwijderen" on storage.objects
   for delete to authenticated using (bucket_id = 'clips' and (storage.foldername(name))[1] = auth.uid()::text);
+
+-- Groepen binnen een categorie (zie ook 2026-12-groepen.sql)
+create table public.groups (
+  id uuid primary key,
+  user_id uuid not null default auth.uid() references auth.users on delete cascade,
+  category_id uuid not null,
+  name text not null,
+  position int not null default 0,
+  created_at timestamptz not null default now(),
+  constraint groups_categorie_van_zelfde_gebruiker
+    foreign key (category_id, user_id) references public.categories (id, user_id) on delete cascade
+);
+alter table public.clips add column group_id uuid references public.groups (id) on delete set null;
+alter table public.groups enable row level security;
+create policy "eigen groepen" on public.groups
+  for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);

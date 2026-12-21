@@ -129,7 +129,7 @@ function renderCategories() {
 let dragClip = null;
 
 function clearDropMarks() {
-  document.querySelectorAll('.pad.drop-target').forEach((el) => el.classList.remove('drop-target'));
+  document.querySelectorAll('.pad.drop-target, .group.drop-target').forEach((el) => el.classList.remove('drop-target'));
 }
 
 // Zet clip op de plek vóór of na target, en bewaar de nieuwe volgorde
@@ -140,8 +140,17 @@ function moveClip(clip, target, after) {
   list.splice(from, 1);
   let to = list.indexOf(target) + (after ? 1 : 0);
   list.splice(to, 0, clip);
+  setGroup(clip, target.groupId || null); // op een knop in een groep gezet: de knop hoort bij die groep
   savePositions(activeCategory());
   renderPads();
+}
+
+// Zet een knop in een groep (of op null: losse knoppen) en bewaar dat
+function setGroup(clip, groupId) {
+  const next = groupId || null;
+  if ((clip.groupId || null) === next) return;
+  clip.groupId = next;
+  persist(OmniStore.updateClip(clip.id, { groupId: next }), `"${clip.name}" in de groep zetten`);
 }
 
 function savePositions(cat) {
@@ -221,6 +230,7 @@ function attachReorder(clip) {
     if (!canDrop(dragClip)) return;
     e.preventDefault();
     const r = btn.getBoundingClientRect();
+    e.stopPropagation(); // niet ook de groep-handler laten draaien
     const moving = dragClip;
     clearDropMarks();
     moveClip(moving, clip, e.clientX > r.left + r.width / 2);
@@ -246,10 +256,117 @@ function renderPads() {
   const cat = activeCategory();
   padsEl.innerHTML = '';
   if (!cat) return;
-  cat.clips.forEach((clip) => padsEl.appendChild(clip.button));
+  const groups = cat.groups || [];
+  if (!groups.length) {
+    cat.clips.forEach((clip) => padsEl.appendChild(clip.button));
+  } else {
+    // Eerst de losse knoppen, daarna elke groep met zijn kop
+    const known = new Set(groups.map((g) => g.id));
+    padsEl.appendChild(buildGroupSection(null, cat.clips.filter((c) => !c.groupId || !known.has(c.groupId))));
+    groups.forEach((g) => padsEl.appendChild(buildGroupSection(g, cat.clips.filter((c) => c.groupId === g.id))));
+  }
   cat.clips.forEach(drawWave);
   categoryTitle.textContent = cat.name;
-  emptyText.hidden = cat.clips.length > 0;
+  emptyText.hidden = cat.clips.length > 0 || groups.length > 0;
+}
+
+/* ---------- Groepen binnen een categorie ----------
+   Een groep is een kop met knoppen eronder. Knoppen slepen naar een groep zet ze erin. */
+
+function buildGroupSection(group, clips) {
+  const sec = document.createElement('section');
+  sec.className = 'group';
+  if (group) sec.dataset.groupId = group.id;
+
+  const head = document.createElement('div');
+  head.className = 'group-head';
+  const title = document.createElement('h2');
+  title.textContent = group ? group.name : 'Losse knoppen';
+  head.appendChild(title);
+
+  if (group && editMode) {
+    const actions = document.createElement('div');
+    actions.className = 'group-actions';
+    const ren = document.createElement('button');
+    ren.textContent = 'Hernoemen';
+    ren.setAttribute('aria-label', `Groep "${group.name}" hernoemen`);
+    ren.addEventListener('click', () => renameGroup(group));
+    const del = document.createElement('button');
+    del.className = 'danger';
+    del.textContent = 'Verwijderen';
+    del.setAttribute('aria-label', `Groep "${group.name}" verwijderen`);
+    del.addEventListener('click', () => deleteGroup(group));
+    actions.append(ren, del);
+    head.appendChild(actions);
+  }
+  sec.appendChild(head);
+
+  const grid = document.createElement('div');
+  grid.className = 'group-pads';
+  if (!clips.length) {
+    const hint = document.createElement('p');
+    hint.className = 'group-empty';
+    hint.textContent = group ? 'Sleep knoppen hierheen.' : 'Geen losse knoppen.';
+    grid.appendChild(hint);
+  }
+  clips.forEach((clip) => grid.appendChild(clip.button));
+  sec.appendChild(grid);
+
+  // Een knop op de groep (niet op een andere knop) laten vallen zet hem in die groep
+  sec.addEventListener('dragover', (e) => {
+    if (!dragClip) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    sec.classList.add('drop-target');
+  });
+  sec.addEventListener('dragleave', (e) => {
+    if (!sec.contains(e.relatedTarget)) sec.classList.remove('drop-target');
+  });
+  sec.addEventListener('drop', (e) => {
+    if (!dragClip) return;
+    e.preventDefault();
+    const clip = dragClip;
+    dragClip = null;
+    clearDropMarks();
+    setGroup(clip, group ? group.id : null);
+    renderPads();
+  });
+  return sec;
+}
+
+function newGroup() {
+  const cat = activeCategory();
+  if (!cat) return;
+  const name = window.prompt('Naam van de nieuwe groep, bijvoorbeeld "Ronde 1":');
+  if (!name || !name.trim()) return;
+  const groups = cat.groups || [];
+  const position = groups.reduce((max, g) => Math.max(max, g.position), -1) + 1;
+  const group = { id: OmniStore.newId(), categoryId: cat.id, name: name.trim(), position };
+  cat.groups = [...groups, group];
+  renderPads();
+  persist(OmniStore.addGroup(group), `De groep "${group.name}"`);
+}
+
+function renameGroup(group) {
+  const name = window.prompt('Nieuwe naam van de groep:', group.name);
+  if (!name || !name.trim() || name.trim() === group.name) return;
+  group.name = name.trim();
+  renderPads();
+  persist(OmniStore.updateGroup(group.id, { name: group.name }), `De groepsnaam "${group.name}"`);
+}
+
+function deleteGroup(group) {
+  const ok = window.confirm(
+    `Groep "${group.name}" verwijderen? De knoppen blijven bewaard en komen bij de losse knoppen.`
+  );
+  if (!ok) return;
+  const cat = activeCategory();
+  if (cat) {
+    cat.groups = (cat.groups || []).filter((g) => g !== group);
+    cat.clips.forEach((c) => { if (c.groupId === group.id) c.groupId = null; });
+  }
+  renderPads();
+  persist(OmniStore.deleteGroup(group.id), `Het verwijderen van de groep "${group.name}"`);
 }
 
 function render() {
@@ -263,7 +380,7 @@ addCategoryBtn.addEventListener('click', () => {
   const name = window.prompt('Naam van de nieuwe categorie:');
   if (!name || !name.trim()) return;
   const position = state.categories.reduce((max, c) => Math.max(max, c.position), -1) + 1;
-  const cat = { id: OmniStore.newId(), name: name.trim(), position, clips: [] };
+  const cat = { id: OmniStore.newId(), name: name.trim(), position, clips: [], groups: [] };
   state.categories.push(cat);
   state.activeId = cat.id;
   localStorage.setItem(ACTIVE_KEY, cat.id);
@@ -533,7 +650,10 @@ editToggle.addEventListener('click', () => {
   editToggle.textContent = editMode ? 'Klaar' : 'Bewerken';
   editBar.hidden = !editMode;
   padsEl.classList.toggle('editing', editMode);
+  renderPads(); // groepen tonen hun knoppen voor hernoemen en verwijderen
 });
+
+document.getElementById('addGroup').addEventListener('click', newGroup);
 
 // Stopt fragmenten en geeft hun geheugen vrij
 function releaseClips(clips) {
@@ -617,7 +737,7 @@ deleteCategoryBtn.addEventListener('click', () => {
   // Er moet altijd minstens één categorie zijn
   if (!state.categories.length) {
     const fresh = { id: OmniStore.newId(), name: 'Algemeen', position: 0 };
-    state.categories.push({ ...fresh, clips: [] });
+    state.categories.push({ ...fresh, clips: [], groups: [] });
     persist(OmniStore.addCategory(fresh), 'De categorie Algemeen');
   }
   state.activeId = state.categories[0].id;
@@ -763,12 +883,19 @@ async function loadSaved() {
   state.categories = data.categories
     .slice()
     .sort((a, b) => a.position - b.position)
-    .map((c) => ({ ...c, clips: [] }));
+    .map((c) => ({ ...c, clips: [], groups: [] }));
+  (data.groups || [])
+    .slice()
+    .sort((a, b) => a.position - b.position)
+    .forEach((g) => {
+      const cat = state.categories.find((c) => c.id === g.categoryId);
+      if (cat) cat.groups.push({ ...g });
+    });
 
   // Eerste keer: begin met de categorie Algemeen
   if (!state.categories.length) {
     const cat = { id: OmniStore.newId(), name: 'Algemeen', position: 0 };
-    state.categories.push({ ...cat, clips: [] });
+    state.categories.push({ ...cat, clips: [], groups: [] });
     persist(OmniStore.addCategory(cat), 'De categorie Algemeen');
   }
 
