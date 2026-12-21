@@ -11,6 +11,7 @@ const messageEl = document.getElementById('message');
 const volumeEl = document.getElementById('volume');
 const stopAllBtn = document.getElementById('stopAll');
 const canvas = document.getElementById('visualizer');
+const trashEl = document.getElementById('trash');
 
 const SUPPORTED = /\.(mp3|wav|ogg|oga|flac|m4a|aac)$/i;
 
@@ -76,6 +77,17 @@ const isSpotify = (clip) => clip.kind === 'spotify';
 function setPlayingState(clip, playing) {
   clip.button.classList.toggle('playing', playing);
   clip.button.setAttribute('aria-pressed', String(playing));
+}
+
+// Stopt alle fragmenten behalve `except` (alleen één fragment tegelijk)
+function stopLocalClips(except) {
+  allClips().forEach((clip) => {
+    if (clip === except || !clip.audio) return;
+    if (!clip.audio.paused) {
+      clip.audio.pause();
+      clip.audio.currentTime = 0;
+    }
+  });
 }
 
 /* ---------- Weergave ---------- */
@@ -156,6 +168,30 @@ function moveToCategory(clip, target) {
   render();
 }
 
+/* ---------- Prullenbak: een knop hierheen slepen om hem te verwijderen ---------- */
+
+function showTrash(on) {
+  trashEl.hidden = !on;
+  if (!on) trashEl.classList.remove('over');
+}
+
+trashEl.addEventListener('dragover', (e) => {
+  if (!dragClip) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+  trashEl.classList.add('over');
+});
+trashEl.addEventListener('dragleave', () => trashEl.classList.remove('over'));
+trashEl.addEventListener('drop', (e) => {
+  if (!dragClip) return;
+  e.preventDefault();
+  const clip = dragClip;
+  dragClip = null;
+  clearDropMarks();
+  showTrash(false); // dragend komt soms niet meer, omdat de knop dan al weg is
+  if (deleteOneClip(clip)) showMessage(`"${clip.name}" is verwijderd.`);
+});
+
 function attachReorder(clip) {
   const btn = clip.button;
   const canDrop = (other) => other && other !== clip && other.categoryId === clip.categoryId;
@@ -166,11 +202,13 @@ function attachReorder(clip) {
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', clip.id); // Firefox heeft dit nodig om te slepen
     btn.classList.add('dragging');
+    showTrash(true);
   });
   btn.addEventListener('dragend', () => {
     dragClip = null;
     btn.classList.remove('dragging');
     clearDropMarks();
+    showTrash(false);
   });
   btn.addEventListener('dragover', (e) => {
     if (!canDrop(dragClip)) return;
@@ -324,6 +362,8 @@ function createClip(file, meta) {
   audio.addEventListener('play', () => {
     activeClip = clip;
     setPlayingState(clip, true);
+    stopLocalClips(clip);
+    if (window.OmniSpotify && window.OmniSpotify.playingId()) window.OmniSpotify.stop();
   });
   audio.addEventListener('pause', () => {
     setPlayingState(clip, false);

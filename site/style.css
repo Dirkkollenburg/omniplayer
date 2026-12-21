@@ -600,3 +600,25 @@ button.danger:hover { background: #913434; }
   color: var(--muted);
 }
 .pw-toggle:hover { color: var(--text); background: transparent; }
+
+/* Prullenbak: vast onderaan, alleen zichtbaar tijdens het slepen van een knop */
+.trash {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 5;
+  padding: 16px 20px;
+  max-width: 320px;
+  border: 2px dashed var(--muted);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--muted);
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.trash.over {
+  border-style: solid;
+  border-color: #963737;
+  background: #7a2b2b;
+  color: var(--text);
+}

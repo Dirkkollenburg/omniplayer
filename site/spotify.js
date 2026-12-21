@@ -340,6 +340,8 @@ spStart.addEventListener('change', () => {
 
 async function playClip(track, startMs) {
   if (!deviceId) throw new Error('Speler is nog niet verbonden. Wacht even.');
+  // Alleen één geluid tegelijk: de losse fragmenten stoppen
+  if (window.stopLocalClips) window.stopLocalClips();
   // Zet de speler op dit apparaat, zonder meteen te starten
   await spotifyApi('/me/player', {
     method: 'PUT',
