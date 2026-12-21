@@ -56,14 +56,16 @@
     function openDb() {
       if (dbPromise) return dbPromise;
       dbPromise = new Promise((resolve, reject) => {
-        const req = indexedDB.open(dbName, 1);
+        const req = indexedDB.open(dbName, 2);
         req.onupgradeneeded = () => {
           const db = req.result;
-          db.createObjectStore('categories', { keyPath: 'id' });
-          db.createObjectStore('clips', { keyPath: 'id' });
-          db.createObjectStore('files'); // sleutel = id van het fragment, waarde = Blob
-          db.createObjectStore('startPoints', { keyPath: 'trackId' });
-          if (withQueue) db.createObjectStore('queue', { autoIncrement: true }); // wijzigingen die nog online moeten
+          const names = db.objectStoreNames;
+          if (!names.contains('categories')) db.createObjectStore('categories', { keyPath: 'id' });
+          if (!names.contains('clips')) db.createObjectStore('clips', { keyPath: 'id' });
+          if (!names.contains('files')) db.createObjectStore('files'); // sleutel = id van het fragment, waarde = Blob
+          if (!names.contains('startPoints')) db.createObjectStore('startPoints', { keyPath: 'trackId' });
+          if (!names.contains('groups')) db.createObjectStore('groups', { keyPath: 'id' }); // groepen binnen een categorie
+          if (withQueue && !names.contains('queue')) db.createObjectStore('queue', { autoIncrement: true }); // wijzigingen die nog online moeten
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
@@ -90,6 +92,7 @@
       async load() {
         const categories = await tx(['categories'], 'readonly', (s) => s.getAll());
         const clips = await tx(['clips'], 'readonly', (s) => s.getAll());
+        const groups = await tx(['groups'], 'readonly', (s) => s.getAll());
         const points = await tx(['startPoints'], 'readonly', (s) => s.getAll());
         const startPoints = {};
         points.forEach((p) => { startPoints[p.trackId] = p.startSec; });
@@ -108,7 +111,7 @@
             localStorage.removeItem(OLD_START_KEY);
           }
         }
-        return { categories, clips, startPoints };
+        return { categories, groups, clips, startPoints };
       },
       getFile(clip) {
         return tx(['files'], 'readonly', (s) => s.get(clip.id));
@@ -127,9 +130,28 @@
       },
       async deleteCategory(id) {
         const clips = (await tx(['clips'], 'readonly', (s) => s.getAll())).filter((c) => c.categoryId === id);
-        return tx(['categories', 'clips', 'files'], 'readwrite', (cats, cl, files) => {
+        const groups = (await tx(['groups'], 'readonly', (s) => s.getAll())).filter((g) => g.categoryId === id);
+        return tx(['categories', 'groups', 'clips', 'files'], 'readwrite', (cats, gr, cl, files) => {
           cats.delete(id);
+          groups.forEach((g) => gr.delete(g.id));
           clips.forEach((c) => { cl.delete(c.id); files.delete(c.id); });
+        });
+      },
+      addGroup(group) {
+        return tx(['groups'], 'readwrite', (s) => { s.put({ id: group.id, categoryId: group.categoryId, name: group.name, position: group.position }); });
+      },
+      updateGroup(id, fields) {
+        return tx(['groups'], 'readwrite', (s) => {
+          const req = s.get(id);
+          req.onsuccess = () => { if (req.result) s.put({ ...req.result, ...fields }); };
+        });
+      },
+      // De knoppen blijven bewaard; ze komen daarna bij de losse knoppen van de categorie
+      async deleteGroup(id) {
+        const clips = (await tx(['clips'], 'readonly', (s) => s.getAll())).filter((c) => c.groupId === id);
+        return tx(['groups', 'clips'], 'readwrite', (gr, cl) => {
+          gr.delete(id);
+          clips.forEach((c) => cl.put({ ...c, groupId: null }));
         });
       },
       addClip(clip, file) {
@@ -157,9 +179,10 @@
 
       // Kopie gelijkzetten met wat online staat; bestanden van verwijderde fragmenten opruimen
       async replaceAll(data) {
-        await tx(['categories', 'clips', 'startPoints'], 'readwrite', (cats, cl, sp) => {
-          cats.clear(); cl.clear(); sp.clear();
+        await tx(['categories', 'groups', 'clips', 'startPoints'], 'readwrite', (cats, gr, cl, sp) => {
+          cats.clear(); gr.clear(); cl.clear(); sp.clear();
           data.categories.forEach((c) => cats.put(c));
+          (data.groups || []).forEach((g) => gr.put(g));
           data.clips.forEach((c) => cl.put(c));
           Object.entries(data.startPoints).forEach(([trackId, startSec]) => sp.put({ trackId, startSec }));
         });
@@ -389,17 +412,19 @@
   const cloud = {
     async load() {
       const opts = { timeout: LOAD_TIMEOUT_MS };
-      const [cats, clips, points] = await Promise.all([
+      const [cats, groups, clips, points] = await Promise.all([
         sb('/rest/v1/categories?select=id,name,position&order=position', opts),
-        sb('/rest/v1/clips?select=id,category_id,kind,track_id,start_sec,name,position,mime_type,size_bytes&order=position', opts),
+        sb('/rest/v1/groups?select=id,category_id,name,position&order=position', opts),
+        sb('/rest/v1/clips?select=id,category_id,group_id,kind,track_id,start_sec,name,position,mime_type,size_bytes&order=position', opts),
         sb('/rest/v1/start_points?select=track_id,start_sec', opts),
       ]);
       const startPoints = {};
       points.forEach((p) => { startPoints[p.track_id] = p.start_sec; });
       return {
         categories: cats.map((c) => ({ id: c.id, name: c.name, position: c.position })),
+        groups: groups.map((g) => ({ id: g.id, categoryId: g.category_id, name: g.name, position: g.position })),
         clips: clips.map((c) => ({
-          id: c.id, categoryId: c.category_id, name: c.name,
+          id: c.id, categoryId: c.category_id, groupId: c.group_id || null, name: c.name,
           kind: c.kind || 'file', trackId: c.track_id, startSec: c.start_sec,
           position: c.position, type: c.mime_type, size: c.size_bytes,
         })),
@@ -425,6 +450,25 @@
         method: 'PATCH', body, headers: { Prefer: 'return=minimal' },
       });
     },
+    addGroup(group) {
+      return sb('/rest/v1/groups', {
+        method: 'POST',
+        body: { id: group.id, category_id: group.categoryId, name: group.name, position: group.position, user_id: userId() },
+        headers: UPSERT,
+      });
+    },
+    updateGroup(id, fields) {
+      const body = {};
+      if ('name' in fields) body.name = fields.name;
+      if ('position' in fields) body.position = fields.position;
+      return sb(`/rest/v1/groups?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH', body, headers: { Prefer: 'return=minimal' },
+      });
+    },
+    // Bij verwijderen wordt group_id van de knoppen leeg (ON DELETE SET NULL in de SQL)
+    deleteGroup(id) {
+      return sb(`/rest/v1/groups?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
+    },
     async deleteCategory(id) {
       const clips = await sb(`/rest/v1/clips?select=id,kind&category_id=eq.${encodeURIComponent(id)}`);
       await Promise.all(clips.map((c) => cloud.deleteClip(c)));
@@ -441,7 +485,7 @@
       return sb('/rest/v1/clips', {
         method: 'POST',
         body: {
-          id: clip.id, category_id: clip.categoryId, name: clip.name, position: clip.position,
+          id: clip.id, category_id: clip.categoryId, group_id: clip.groupId || null, name: clip.name, position: clip.position,
           kind: clip.kind || 'file', track_id: clip.trackId || null, start_sec: clip.startSec ?? null,
           mime_type: file ? type : null, size_bytes: clip.size || 0, user_id: userId(),
         },
@@ -460,6 +504,7 @@
       const body = {};
       if ('position' in fields) body.position = fields.position;
       if ('categoryId' in fields) body.category_id = fields.categoryId;
+      if ('groupId' in fields) body.group_id = fields.groupId || null;
       if ('name' in fields) body.name = fields.name;
       return sb(`/rest/v1/clips?id=eq.${encodeURIComponent(id)}`, {
         method: 'PATCH', body, headers: { Prefer: 'return=minimal' },
@@ -565,7 +610,7 @@
     },
   };
 
-  ['addCategory', 'updateCategory', 'deleteCategory', 'addClip', 'deleteClip', 'setStartPoint', 'updateClip']
+  ['addCategory', 'updateCategory', 'deleteCategory', 'addGroup', 'updateGroup', 'deleteGroup', 'addClip', 'deleteClip', 'setStartPoint', 'updateClip']
     .forEach((name) => {
       synced[name] = async (...args) => {
         const data = plainArgs(name, args);
@@ -631,6 +676,17 @@
       catMap.set(cat.id, id);
     }
 
+    const groupMap = new Map();
+    for (const g of data.groups || []) {
+      const categoryId = catMap.get(g.categoryId);
+      if (!categoryId) continue;
+      const id = UUID_RE.test(g.id) ? g.id : newId();
+      if (!existing.groups.some((eg) => eg.id === id)) {
+        await cloud.addGroup({ id, categoryId, name: g.name, position: g.position }).catch(() => {});
+      }
+      groupMap.set(g.id, id);
+    }
+
     const clips = data.clips.slice().sort((a, b) => a.position - b.position);
     const failed = [];
     let done = 0;
@@ -643,7 +699,8 @@
           if (clip.kind !== 'spotify' && !file) throw new Error('bestand ontbreekt');
           if (file && file.size > MAX_FILE_BYTES) throw new Error('groter dan 50 MB');
           const position = (lastPos.get(categoryId) ?? -1) + 1;
-          await cloud.addClip({ ...clip, id, categoryId, position, size: file ? file.size : 0 }, file);
+          const groupId = groupMap.get(clip.groupId) || null;
+          await cloud.addClip({ ...clip, id, categoryId, groupId, position, size: file ? file.size : 0 }, file);
           lastPos.set(categoryId, position);
         } catch (err) {
           failed.push(`${clip.name}: ${err.message}`);
@@ -723,6 +780,9 @@
     addCategory: call('addCategory'),
     updateCategory: call('updateCategory'),
     deleteCategory: call('deleteCategory'),
+    addGroup: call('addGroup'),
+    updateGroup: call('updateGroup'),
+    deleteGroup: call('deleteGroup'),
     addClip: call('addClip'),
     deleteClip: call('deleteClip'),
     setStartPoint: call('setStartPoint'),

@@ -622,3 +622,30 @@ button.danger:hover { background: #913434; }
   background: #7a2b2b;
   color: var(--text);
 }
+
+/* Groepen binnen een categorie: een kop met de knoppen eronder */
+.pads > .group {
+  grid-column: 1 / -1;
+  border-radius: 8px;
+}
+.pads > .group.drop-target { outline: 2px dashed var(--amber); outline-offset: 4px; }
+.group-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 10px 0 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--pad-line);
+}
+.group-head h2 { margin: 0; font-size: 17px; }
+.group-actions { display: flex; gap: 8px; }
+.group-actions button { padding: 5px 10px; font-size: 13px; }
+.group-pads {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 8px;
+}
+.waves-view .group-pads { grid-template-columns: 1fr; gap: 10px; }
+.group-empty { grid-column: 1 / -1; color: var(--muted); margin: 0; font-size: 13px; }
