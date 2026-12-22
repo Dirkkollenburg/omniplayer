@@ -858,6 +858,8 @@ function drawVisualizer() {
   requestAnimationFrame(drawVisualizer);
   // Grote balk: golfvorm van het laatst gestarte fragment, met afspeelstreep
   paintWave(canvas, activeClip, '#f5a623');
+  // Kleine golfvormen: de afspeelstreep moet mee lopen tot het einde, dus tekenen we die zolang het fragment speelt
+  allClips().forEach((clip) => { if (clip.audio && !clip.audio.paused) drawWave(clip); });
 }
 
 window.addEventListener('resize', () => {
