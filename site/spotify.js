@@ -12,7 +12,14 @@ const SCOPES = [
   'user-modify-playback-state',
   'user-read-playback-state',
 ].join(' ');
-const CLIP_MS = 30000;
+const FADE_MS = 400; // fade in en fade out bij een Spotify-fragment
+const BASE_VOLUME = 0.8;
+const lengthSelect = () => Number(document.getElementById('spLength').value) || 30;
+const remainingListeners = [];
+const trackDurations = {}; // duur per liedje (ms), nodig voor het maximale startpunt
+let clipTimer = null;      // interval dat de resterende tijd bijwerkt
+let clipEndAt = 0;         // klokmoment (ms) waarop het fragment eindigt
+let clipTrackId = null;
 const TOKEN_KEY = 'omniplayer-spotify-token';
 const AUTH_URL = 'https://accounts.spotify.com/authorize';
 const TOKEN_URL = 'https://accounts.spotify.com/api/token';
@@ -222,7 +229,7 @@ function ensurePlayer() {
     getOAuthToken: (cb) => {
       getToken().then(cb).catch(() => cb(''));
     },
-    volume: 0.8,
+    volume: BASE_VOLUME,
   });
 
   player.addListener('ready', ({ device_id }) => {
@@ -311,12 +318,13 @@ function startFor(track, maxStart) {
 
 function updateStartLabel() {
   const start = Number(spStart.value);
-  spStartLabel.textContent = `Start op ${fmt(start)}, speelt tot ${fmt(start + CLIP_MS / 1000)}. Het startpunt wordt onthouden.`;
+  spStartLabel.textContent = `Start op ${fmt(start)}, speelt tot ${fmt(start + lengthSelect())}. Het startpunt wordt onthouden.`;
 }
 
 function selectTrack(track) {
   selected = track;
-  const maxStart = Math.max(0, Math.floor(track.duration_ms / 1000) - CLIP_MS / 1000);
+  trackDurations[track.id] = track.duration_ms;
+  const maxStart = Math.max(0, Math.floor(track.duration_ms / 1000) - lengthSelect());
 
   spCover.src = track.album.images?.[1]?.url || track.album.images?.[0]?.url || '';
   spTitle.textContent = track.name;
@@ -331,6 +339,9 @@ function selectTrack(track) {
 }
 
 spStart.addEventListener('input', updateStartLabel);
+document.getElementById('spLength').addEventListener('change', () => {
+  if (selected) selectTrack(selected);
+});
 spStart.addEventListener('change', () => {
   if (!selected) return;
   const trackId = selected.id;
@@ -344,43 +355,88 @@ spStart.addEventListener('change', () => {
 
 /* ---------- Afspelen en stoppen ---------- */
 
-async function playClip(track, startMs) {
+// Volume geleidelijk van `from` naar `to`, in stappen van 50 ms
+function setVolumeSmooth(from, to, ms) {
+  if (!player) return Promise.resolve();
+  const steps = Math.max(1, Math.round(ms / 50));
+  return new Promise((resolve) => {
+    let i = 0;
+    const tick = () => {
+      i++;
+      player.setVolume(from + (to - from) * (i / steps)).catch(() => {});
+      if (i >= steps) resolve();
+      else setTimeout(tick, ms / steps);
+    };
+    tick();
+  });
+}
+
+// Meldt elke kwartseconde hoeveel seconden het fragment nog duurt
+function startCountdown(trackId, lengthSec) {
+  clearInterval(clipTimer);
+  clipTrackId = trackId;
+  clipEndAt = Date.now() + lengthSec * 1000;
+  const emit = () => {
+    const left = Math.max(0, clipEndAt - Date.now()) / 1000;
+    remainingListeners.forEach((fn) => fn(clipTrackId, left));
+  };
+  emit();
+  clipTimer = setInterval(emit, 250);
+}
+
+function stopCountdown() {
+  clearInterval(clipTimer);
+  clipTimer = null;
+  const id = clipTrackId;
+  clipTrackId = null;
+  if (id) remainingListeners.forEach((fn) => fn(id, null)); // null = geen aftelling meer
+}
+
+async function playClip(track, startMs, lengthSec = lengthSelect()) {
   if (!deviceId) throw new Error('Speler is nog niet verbonden. Wacht even.');
-  // Alleen één geluid tegelijk: de losse fragmenten stoppen
+  // Alleen één geluid tegelijk: de losse fragmenten zakken eerst weg
   if (window.stopLocalClips) window.stopLocalClips();
+  clearTimeout(stopTimer);
   // Zet de speler op dit apparaat, zonder meteen te starten
   await spotifyApi('/me/player', {
     method: 'PUT',
     body: JSON.stringify({ device_ids: [deviceId], play: false }),
   });
+  if (player) player.setVolume(0).catch(() => {}); // begin stil, dan fade in
   await spotifyApi(`/me/player/play?device_id=${deviceId}`, {
     method: 'PUT',
     body: JSON.stringify({ uris: [track.uri], position_ms: startMs }),
   });
-
-  clearTimeout(stopTimer);
-  stopTimer = setTimeout(stopClip, CLIP_MS);
   setPlaying(track.id);
-  setStatus(`Speelt "${track.name}" (30 seconden).`);
+  setVolumeSmooth(0, BASE_VOLUME, FADE_MS);
+
+  // Vlak voor het einde faden, daarna stoppen
+  stopTimer = setTimeout(() => stopClip({ fade: true }), Math.max(0, lengthSec * 1000 - FADE_MS));
+  startCountdown(track.id, lengthSec);
+  setStatus(`Speelt "${track.name}" (${lengthSec} seconden).`);
 }
 
-async function stopClip() {
+async function stopClip(opts = {}) {
   clearTimeout(stopTimer);
   const wasPlaying = playingId;
   setPlaying(null);
+  stopCountdown();
   if (!deviceId || !wasPlaying) return;
+  if (opts.fade && player) await setVolumeSmooth(BASE_VOLUME, 0, FADE_MS);
+  if (playingId) return; // er is in de tussentijd een nieuw fragment gestart: niet pauzeren
   try {
     await spotifyApi(`/me/player/pause?device_id=${deviceId}`, { method: 'PUT' });
   } catch (err) {
     setStatus(err.message);
   }
+  if (player) player.setVolume(BASE_VOLUME).catch(() => {});
 }
 
 spPlay.addEventListener('click', () => {
   if (!selected) return;
-  playClip(selected, Number(spStart.value) * 1000).catch((err) => setStatus(err.message));
+  playClip(selected, Number(spStart.value) * 1000, lengthSelect()).catch((err) => setStatus(err.message));
 });
-spStop.addEventListener('click', stopClip);
+spStop.addEventListener('click', () => stopClip({ fade: true }));
 
 // Het gekozen liedje als knop in de huidige categorie zetten (zie addSpotifyPad in app.js)
 spAddPad.addEventListener('click', () => {
@@ -390,6 +446,7 @@ spAddPad.addEventListener('click', () => {
     trackId: selected.id,
     name: `${artists} - ${selected.name}`,
     startSec: Number(spStart.value),
+    lengthSec: lengthSelect(),
   });
   setStatus(`"${selected.name}" staat nu als knop in de categorie.`);
 });
@@ -397,8 +454,8 @@ spAddPad.addEventListener('click', () => {
 /* ---------- Voor de knoppen in de categorieën (app.js) ---------- */
 
 window.OmniSpotify = {
-  // Speelt 30 seconden vanaf het opgeslagen startpunt (of startSec als er geen is)
-  play(trackId, startSec, name) {
+  // Speelt het fragment vanaf het opgeslagen startpunt (of startSec), net zo lang als de gekozen lengte
+  play(trackId, startSec, name, lengthSec = 30) {
     if (!isLoggedIn()) {
       spPanel.hidden = false;
       spToggle.setAttribute('aria-expanded', 'true');
@@ -407,11 +464,12 @@ window.OmniSpotify = {
     }
     const start = startPoints[trackId] != null ? startPoints[trackId] : startSec;
     const track = { id: trackId, uri: `spotify:track:${trackId}`, name };
-    return playClip(track, start * 1000);
+    return playClip(track, start * 1000, lengthSec);
   },
-  stop: () => stopClip(),
+  stop: () => stopClip({ fade: true }),
   playingId: () => playingId,
   onPlayingChange: (fn) => playingListeners.push(fn),
+  onRemaining: (fn) => remainingListeners.push(fn),
 };
 
 /* ---------- Paneel tonen of verbergen ---------- */

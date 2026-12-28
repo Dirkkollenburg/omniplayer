@@ -649,3 +649,15 @@ button.danger:hover { background: #913434; }
 }
 .waves-view .group-pads { grid-template-columns: 1fr; gap: 10px; }
 .group-empty { grid-column: 1 / -1; color: var(--muted); margin: 0; font-size: 13px; }
+
+/* Resterende tijd op een Spotify-knop */
+.pad .pad-time {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+.pad .pad-time[hidden] {
+  display: none;
+}
