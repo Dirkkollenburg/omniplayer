@@ -79,20 +79,11 @@ function setPlayingState(clip, playing) {
   clip.button.setAttribute('aria-pressed', String(playing));
 }
 
-/* ---------- Overlopen en fade ----------
-   Standaard speelt er maar één fragment tegelijk: een nieuw fragment maakt de andere eerst zachter.
-   Met "Overlopen" aan mogen fragmenten over elkaar heen spelen. Elk fragment heeft een eigen gain-regelaar. */
+/* ---------- Fade in en fade out ----------
+   Er speelt altijd maar één fragment tegelijk: een nieuw fragment maakt de andere eerst zachter.
+   Elk fragment heeft een eigen gain-regelaar voor de fade. */
 const FADE_OUT_S = 0.4;
 const FADE_IN_S = 0.3;
-const overlapEl = document.getElementById('overlap');
-overlapEl.checked = localStorage.getItem('omniplayer-overlopen') === 'aan';
-overlapEl.addEventListener('change', () => {
-  localStorage.setItem('omniplayer-overlopen', overlapEl.checked ? 'aan' : 'uit');
-});
-function overlapOn() {
-  return overlapEl.checked;
-}
-window.overlapOn = overlapOn;
 
 // Zachter maken en daarna stoppen; stopt niet als het fragment in de tussentijd weer start
 function fadeOutClip(clip) {
@@ -527,10 +518,8 @@ function createClip(file, meta) {
       clip.gain.gain.setValueAtTime(0, now);
       clip.gain.gain.linearRampToValueAtTime(1, now + FADE_IN_S);
     }
-    if (!overlapOn()) {
-      stopLocalClips(clip);
-      if (window.OmniSpotify && window.OmniSpotify.playingId()) window.OmniSpotify.stop();
-    }
+    stopLocalClips(clip);
+    if (window.OmniSpotify && window.OmniSpotify.playingId()) window.OmniSpotify.stop();
   });
   audio.addEventListener('pause', () => {
     setPlayingState(clip, false);

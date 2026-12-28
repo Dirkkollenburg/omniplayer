@@ -394,8 +394,8 @@ function stopCountdown() {
 
 async function playClip(track, startMs, lengthSec = lengthSelect()) {
   if (!deviceId) throw new Error('Speler is nog niet verbonden. Wacht even.');
-  // Alleen één geluid tegelijk, tenzij "overlopen" aanstaat
-  if (window.stopLocalClips && !(window.overlapOn && window.overlapOn())) window.stopLocalClips();
+  // Alleen één geluid tegelijk: de losse fragmenten zakken eerst weg
+  if (window.stopLocalClips) window.stopLocalClips();
   clearTimeout(stopTimer);
   // Zet de speler op dit apparaat, zonder meteen te starten
   await spotifyApi('/me/player', {
