@@ -201,9 +201,15 @@ async function spotifyApi(path, options = {}) {
       'Content-Type': 'application/json',
     },
   });
-  if (res.status === 204) return null;
   if (!res.ok) throw new Error(`Spotify-fout (${res.status})`);
-  return res.json();
+  // Bij pauzeren en afspelen komt soms geen JSON terug (of niets). Dat is geen fout: lees eerst de tekst.
+  const text = await res.text();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    return null;
+  }
 }
 
 /* ---------- Spotify-speler in de browser ---------- */
