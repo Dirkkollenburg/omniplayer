@@ -1,4 +1,4 @@
-/* Spotify-fragmenten: zoeken, inloggen en 30 seconden afspelen met de Spotify Web Playback SDK.
+/* Spotify-fragmenten: zoeken, inloggen en een fragment afspelen met de Spotify Web Playback SDK.
    Vereist Spotify Premium. Het Client ID mag in de frontend staan; geheimen horen hier niet. */
 
 // Vul hier het Client ID van je Spotify developer app in.
@@ -16,10 +16,13 @@ const FADE_MS = 400; // fade in en fade out bij een Spotify-fragment
 const BASE_VOLUME = 0.8;
 const lengthSelect = () => Number(document.getElementById('spLength').value) || 30;
 const remainingListeners = [];
-const trackDurations = {}; // duur per liedje (ms), nodig voor het maximale startpunt
 let clipTimer = null;      // interval dat de resterende tijd bijwerkt
 let clipEndAt = 0;         // klokmoment (ms) waarop het fragment eindigt
 let clipTrackId = null;
+let clipSeq = 0;           // telt op bij elke start of stop; een oudere actie herkent zo dat hij verlopen is
+let startingSeq = 0;       // het fragment dat nu aan het starten is (0 = geen)
+let fadeSeq = 0;           // idem voor fades: een nieuwe fade breekt de vorige af
+let volumeNow = BASE_VOLUME;
 const TOKEN_KEY = 'omniplayer-spotify-token';
 const AUTH_URL = 'https://accounts.spotify.com/authorize';
 const TOKEN_URL = 'https://accounts.spotify.com/api/token';
@@ -240,6 +243,12 @@ function ensurePlayer() {
     deviceId = null;
     setStatus('Speler is offline. Probeer het opnieuw.');
   });
+  // Is het liedje eerder afgelopen dan de gekozen lengte? Dan het fragment inkorten.
+  player.addListener('player_state_changed', (st) => {
+    if (!st || st.paused || !playingId || st.track_window?.current_track?.id !== playingId) return;
+    const leftMs = st.duration - st.position;
+    if (leftMs > 0 && clipEndAt > Date.now() + leftMs) scheduleEnd(playingId, leftMs);
+  });
   ['initialization_error', 'authentication_error', 'account_error', 'playback_error'].forEach(
     (event) => {
       player.addListener(event, ({ message }) => {
@@ -323,7 +332,6 @@ function updateStartLabel() {
 
 function selectTrack(track) {
   selected = track;
-  trackDurations[track.id] = track.duration_ms;
   const maxStart = Math.max(0, Math.floor(track.duration_ms / 1000) - lengthSelect());
 
   spCover.src = track.album.images?.[1]?.url || track.album.images?.[0]?.url || '';
@@ -355,15 +363,25 @@ spStart.addEventListener('change', () => {
 
 /* ---------- Afspelen en stoppen ---------- */
 
-// Volume geleidelijk van `from` naar `to`, in stappen van 50 ms
-function setVolumeSmooth(from, to, ms) {
+function setVolumeNow(v) {
+  fadeSeq++;
+  volumeNow = v;
+  if (player) player.setVolume(v).catch(() => {});
+}
+
+// Volume geleidelijk van het huidige niveau naar `to`, in stappen van 50 ms
+function fadeTo(to, ms) {
   if (!player) return Promise.resolve();
+  const seq = ++fadeSeq;
+  const from = volumeNow;
   const steps = Math.max(1, Math.round(ms / 50));
   return new Promise((resolve) => {
     let i = 0;
     const tick = () => {
+      if (seq !== fadeSeq) return resolve(); // afgebroken door een nieuwere fade
       i++;
-      player.setVolume(from + (to - from) * (i / steps)).catch(() => {});
+      volumeNow = from + (to - from) * (i / steps);
+      player.setVolume(volumeNow).catch(() => {});
       if (i >= steps) resolve();
       else setTimeout(tick, ms / steps);
     };
@@ -372,10 +390,10 @@ function setVolumeSmooth(from, to, ms) {
 }
 
 // Meldt elke kwartseconde hoeveel seconden het fragment nog duurt
-function startCountdown(trackId, lengthSec) {
+function startCountdown(trackId, lengthMs) {
   clearInterval(clipTimer);
   clipTrackId = trackId;
-  clipEndAt = Date.now() + lengthSec * 1000;
+  clipEndAt = Date.now() + lengthMs;
   const emit = () => {
     const left = Math.max(0, clipEndAt - Date.now()) / 1000;
     remainingListeners.forEach((fn) => fn(clipTrackId, left));
@@ -392,44 +410,80 @@ function stopCountdown() {
   if (id) remainingListeners.forEach((fn) => fn(id, null)); // null = geen aftelling meer
 }
 
-async function playClip(track, startMs, lengthSec = lengthSelect()) {
-  if (!deviceId) throw new Error('Speler is nog niet verbonden. Wacht even.');
-  // Alleen één geluid tegelijk: de losse fragmenten zakken eerst weg
-  if (window.stopLocalClips) window.stopLocalClips();
+// Vlak voor het einde faden en daarna stoppen; de aftelling loopt gelijk mee
+function scheduleEnd(trackId, lengthMs) {
   clearTimeout(stopTimer);
-  // Zet de speler op dit apparaat, zonder meteen te starten
-  await spotifyApi('/me/player', {
-    method: 'PUT',
-    body: JSON.stringify({ device_ids: [deviceId], play: false }),
-  });
-  if (player) player.setVolume(0).catch(() => {}); // begin stil, dan fade in
-  await spotifyApi(`/me/player/play?device_id=${deviceId}`, {
-    method: 'PUT',
-    body: JSON.stringify({ uris: [track.uri], position_ms: startMs }),
-  });
-  setPlaying(track.id);
-  setVolumeSmooth(0, BASE_VOLUME, FADE_MS);
-
-  // Vlak voor het einde faden, daarna stoppen
-  stopTimer = setTimeout(() => stopClip({ fade: true }), Math.max(0, lengthSec * 1000 - FADE_MS));
-  startCountdown(track.id, lengthSec);
-  setStatus(`Speelt "${track.name}" (${lengthSec} seconden).`);
+  stopTimer = setTimeout(() => stopClip({ fade: true }), Math.max(0, lengthMs - FADE_MS));
+  startCountdown(trackId, lengthMs);
 }
 
-async function stopClip(opts = {}) {
-  clearTimeout(stopTimer);
-  const wasPlaying = playingId;
-  setPlaying(null);
-  stopCountdown();
-  if (!deviceId || !wasPlaying) return;
-  if (opts.fade && player) await setVolumeSmooth(BASE_VOLUME, 0, FADE_MS);
-  if (playingId) return; // er is in de tussentijd een nieuw fragment gestart: niet pauzeren
+async function pausePlayer() {
   try {
     await spotifyApi(`/me/player/pause?device_id=${deviceId}`, { method: 'PUT' });
   } catch (err) {
     setStatus(err.message);
   }
-  if (player) player.setVolume(BASE_VOLUME).catch(() => {});
+}
+
+async function playClip(track, startMs, lengthSec = lengthSelect()) {
+  if (!deviceId) throw new Error('Speler is nog niet verbonden. Wacht even.');
+  // Alleen één geluid tegelijk: de losse fragmenten zakken eerst weg
+  if (window.stopLocalClips) window.stopLocalClips();
+  const seq = ++clipSeq;
+  startingSeq = seq;
+  // Gestopt terwijl het starten nog liep: alsnog pauzeren, behalve als een nieuwer fragment het overneemt
+  const cancelled = async () => {
+    if (seq === clipSeq) return false;
+    if (startingSeq === seq) {
+      startingSeq = 0;
+      await pausePlayer();
+    }
+    return true;
+  };
+
+  try {
+    // Speelt er al een Spotify-fragment? Dat eerst laten wegzakken.
+    if (playingId) {
+      clearTimeout(stopTimer);
+      setPlaying(null);
+      stopCountdown();
+      await fadeTo(0, FADE_MS);
+      if (await cancelled()) return;
+    }
+    // Zet de speler op dit apparaat, zonder meteen te starten
+    await spotifyApi('/me/player', {
+      method: 'PUT',
+      body: JSON.stringify({ device_ids: [deviceId], play: false }),
+    });
+    if (await cancelled()) return;
+    setVolumeNow(0); // begin stil, dan fade in
+    await spotifyApi(`/me/player/play?device_id=${deviceId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ uris: [track.uri], position_ms: startMs }),
+    });
+    if (await cancelled()) return;
+  } catch (err) {
+    if (startingSeq === seq) startingSeq = 0;
+    throw err;
+  }
+  startingSeq = 0;
+  setPlaying(track.id);
+  fadeTo(BASE_VOLUME, FADE_MS);
+  scheduleEnd(track.id, lengthSec * 1000);
+  setStatus(`Speelt "${track.name}" (${lengthSec} seconden).`);
+}
+
+async function stopClip(opts = {}) {
+  if (!playingId && !startingSeq) return;
+  const seq = ++clipSeq; // breekt ook een start af die nog loopt
+  clearTimeout(stopTimer);
+  const wasPlaying = playingId;
+  setPlaying(null);
+  stopCountdown();
+  if (!deviceId || !wasPlaying) return;
+  if (opts.fade) await fadeTo(0, FADE_MS);
+  if (seq !== clipSeq) return; // er is in de tussentijd een nieuw fragment gestart: niet pauzeren
+  await pausePlayer();
 }
 
 spPlay.addEventListener('click', () => {

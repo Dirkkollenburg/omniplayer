@@ -506,6 +506,7 @@
       if ('categoryId' in fields) body.category_id = fields.categoryId;
       if ('groupId' in fields) body.group_id = fields.groupId || null;
       if ('name' in fields) body.name = fields.name;
+      if ('lengthSec' in fields) body.length_sec = fields.lengthSec;
       return sb(`/rest/v1/clips?id=eq.${encodeURIComponent(id)}`, {
         method: 'PATCH', body, headers: { Prefer: 'return=minimal' },
       });

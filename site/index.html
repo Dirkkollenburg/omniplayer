@@ -84,7 +84,7 @@
   <section id="panel-spotify" class="spotify-panel" aria-label="Spotify" hidden>
     <div class="sp-head">
       <h2>Spotify-fragment</h2>
-      <p class="lead">Zoek een liedje en speel 30 seconden af vanaf het startpunt dat je kiest. Vereist Spotify Premium.</p>
+      <p class="lead">Zoek een liedje en speel een fragment af vanaf het startpunt en met de lengte die je kiest. Vereist Spotify Premium.</p>
     </div>
 
     <div class="sp-login">
@@ -116,7 +116,7 @@
         <input id="spStart" type="range" min="0" max="0" step="1" value="0">
         <p id="spStartLabel" class="muted"></p>
         <div class="sp-buttons">
-          <button id="spPlay" class="small">Speel 30 sec</button>
+          <button id="spPlay" class="small">Speel fragment</button>
           <button id="spStop" class="small">Stop</button>
           <button id="spAddPad" class="small">Als knop toevoegen</button>
         </div>
@@ -141,7 +141,7 @@
         </div>
       </div>
       <div id="editBar" class="edit-bar" hidden>
-        <p class="muted">Klik op een knop om de naam te wijzigen of hem te verwijderen. Slepen verandert de volgorde.</p>
+        <p class="muted">Klik op een knop om de naam (of bij Spotify de lengte) te wijzigen of hem te verwijderen. Slepen verandert de volgorde.</p>
         <div class="board-actions">
           <button id="renameCategory">Categorie hernoemen</button>
           <button id="clearCategory">Leegmaken</button>
@@ -169,6 +169,16 @@
       <h2 id="padDialogTitle">Knop bewerken</h2>
       <label for="padName">Naam</label>
       <input id="padName" type="text" required maxlength="120" autocomplete="off">
+      <div id="padLengthRow" hidden>
+        <label for="padLength">Lengte van het Spotify-fragment</label>
+        <select id="padLength">
+          <option value="30">30 seconden</option>
+          <option value="60">60 seconden</option>
+          <option value="90">90 seconden</option>
+          <option value="120">2 minuten</option>
+          <option value="180">3 minuten</option>
+        </select>
+      </div>
       <div class="dialog-buttons">
         <button value="save">Opslaan</button>
         <button value="delete" class="danger" formnovalidate>Verwijderen</button>
