@@ -94,12 +94,14 @@ function fadeOutClip(clip) {
   }
   const now = audioCtx.currentTime;
   const token = (clip.fadeToken = (clip.fadeToken || 0) + 1);
+  clip.fading = true;
   setPlayingState(clip, false); // knop meteen als gestopt tonen, het geluid zakt nog even
   clip.gain.gain.cancelScheduledValues(now);
   clip.gain.gain.setValueAtTime(clip.gain.gain.value, now);
   clip.gain.gain.linearRampToValueAtTime(0, now + FADE_OUT_S);
   setTimeout(() => {
     if (clip.fadeToken !== token) return; // is in de tussentijd weer gestart
+    clip.fading = false;
     clip.audio.pause();
     clip.audio.currentTime = 0;
     clip.gain.gain.cancelScheduledValues(audioCtx.currentTime);
@@ -110,7 +112,7 @@ function fadeOutClip(clip) {
 // Stopt alle fragmenten behalve `except` (met een korte fade)
 function stopLocalClips(except) {
   allClips().forEach((clip) => {
-    if (clip === except || !clip.audio || clip.audio.paused) return;
+    if (clip === except || !clip.audio || clip.audio.paused || clip.fading) return;
     fadeOutClip(clip);
   });
 }
@@ -417,6 +419,12 @@ addCategoryBtn.addEventListener('click', () => {
 
 // meta: { id, categoryId, name, position, type, size } zoals bewaard in de opslag
 // Knop voor een Spotify-fragment: speelt 30 seconden via spotify.js, geen golfvorm
+// Toont de lengte op de knop; tijdens het afspelen telt watchSpotify() hier af
+function labelSpotifyPad(clip) {
+  clip.timeEl.textContent = fmtLeft(clip.lengthSec);
+  clip.button.setAttribute('aria-label', `${clip.name} (Spotify, ${clip.lengthSec} seconden)`);
+}
+
 function createSpotifyClip(meta) {
   const button = document.createElement('button');
   button.className = 'pad spotify-pad';
@@ -429,12 +437,10 @@ function createSpotifyClip(meta) {
   tag.textContent = 'Spotify';
   const time = document.createElement('span');
   time.className = 'pad-time';
-  time.hidden = true;
   button.append(tag, label, time);
-  const lengthSec = meta.lengthSec || 30;
-  button.setAttribute('aria-label', `${meta.name} (Spotify, ${lengthSec} seconden)`);
 
-  const clip = { ...meta, lengthSec, button, wave: null, audio: null, timeEl: time };
+  const clip = { ...meta, lengthSec: meta.lengthSec || 30, button, wave: null, audio: null, timeEl: time };
+  labelSpotifyPad(clip);
   attachReorder(clip);
   button.addEventListener('click', () => {
     if (editMode) return openPadDialog(clip);
@@ -442,7 +448,7 @@ function createSpotifyClip(meta) {
       window.OmniSpotify.stop();
       return;
     }
-    window.OmniSpotify.play(clip.trackId, clip.startSec, clip.name, lengthSec)
+    window.OmniSpotify.play(clip.trackId, clip.startSec, clip.name, clip.lengthSec)
       .catch((err) => showMessage(`Spotify: ${err.message}`));
   });
   return clip;
@@ -511,6 +517,7 @@ function createClip(file, meta) {
   audio.addEventListener('play', () => {
     activeClip = clip;
     setPlayingState(clip, true);
+    clip.fading = false;
     clip.fadeToken = (clip.fadeToken || 0) + 1; // breekt een lopende fade-out af
     if (clip.gain && audioCtx) {
       const now = audioCtx.currentTime;
@@ -519,7 +526,7 @@ function createClip(file, meta) {
       clip.gain.gain.linearRampToValueAtTime(1, now + FADE_IN_S);
     }
     stopLocalClips(clip);
-    if (window.OmniSpotify && window.OmniSpotify.playingId()) window.OmniSpotify.stop();
+    if (window.OmniSpotify) window.OmniSpotify.stop();
   });
   audio.addEventListener('pause', () => {
     setPlayingState(clip, false);
@@ -638,7 +645,7 @@ function toggleClip(clip) {
   if (!clip.audio.paused) {
     clip.audio.pause();
     clip.audio.currentTime = 0;
-    return;
+    if (!clip.fading) return; // speelde nog; zakte hij al weg, dan opnieuw starten
   }
   clip.audio.currentTime = 0;
   clip.audio.play().catch((err) => {
@@ -652,7 +659,7 @@ function stopAll() {
     clip.audio.pause();
     clip.audio.currentTime = 0;
   });
-  if (window.OmniSpotify && window.OmniSpotify.playingId()) window.OmniSpotify.stop();
+  if (window.OmniSpotify) window.OmniSpotify.stop();
 }
 
 stopAllBtn.addEventListener('click', stopAll);
@@ -680,6 +687,8 @@ const renameCategoryBtn = document.getElementById('renameCategory');
 const deleteCategoryBtn = document.getElementById('deleteCategory');
 const padDialog = document.getElementById('padDialog');
 const padNameEl = document.getElementById('padName');
+const padLengthRow = document.getElementById('padLengthRow');
+const padLengthEl = document.getElementById('padLength');
 let editMode = false;
 let dialogClip = null;
 
@@ -710,6 +719,8 @@ function releaseClips(clips) {
 function openPadDialog(clip) {
   dialogClip = clip;
   padNameEl.value = clip.name;
+  padLengthRow.hidden = !isSpotify(clip);
+  if (isSpotify(clip)) padLengthEl.value = String(clip.lengthSec);
   padDialog.returnValue = '';
   padDialog.showModal();
   padNameEl.select();
@@ -721,6 +732,7 @@ padDialog.addEventListener('close', () => {
   if (!clip) return;
   if (padDialog.returnValue === 'save') {
     renameClip(clip, padNameEl.value.trim());
+    if (isSpotify(clip)) setClipLength(clip, Number(padLengthEl.value));
     clip.button.focus();
   } else if (padDialog.returnValue === 'delete') {
     if (deleteOneClip(clip)) editToggle.focus();
@@ -734,8 +746,15 @@ function renameClip(clip, name) {
   if (!name || name === clip.name) return;
   clip.name = name;
   clip.button.querySelector('.label').textContent = name;
-  if (isSpotify(clip)) clip.button.setAttribute('aria-label', `${name} (Spotify, 30 seconden)`);
+  if (isSpotify(clip)) labelSpotifyPad(clip);
   persist(OmniStore.updateClip(clip.id, { name }), `De nieuwe naam "${name}"`);
+}
+
+function setClipLength(clip, lengthSec) {
+  if (!lengthSec || lengthSec === clip.lengthSec) return;
+  clip.lengthSec = lengthSec;
+  labelSpotifyPad(clip);
+  persist(OmniStore.updateClip(clip.id, { lengthSec }), `De lengte van "${clip.name}"`);
 }
 
 function deleteOneClip(clip) {
@@ -979,9 +998,8 @@ function watchSpotify() {
   // Resterende tijd op de knop van het fragment dat nu speelt
   window.OmniSpotify.onRemaining((trackId, left) => {
     allClips().filter(isSpotify).forEach((clip) => {
-      const show = left !== null && clip.trackId === trackId;
-      clip.timeEl.hidden = !show;
-      if (show) clip.timeEl.textContent = `nog ${fmtLeft(left)}`;
+      if (clip.trackId !== trackId) return;
+      clip.timeEl.textContent = left === null ? fmtLeft(clip.lengthSec) : `nog ${fmtLeft(left)}`;
     });
   });
 }
