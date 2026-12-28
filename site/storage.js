@@ -415,7 +415,7 @@
       const [cats, groups, clips, points] = await Promise.all([
         sb('/rest/v1/categories?select=id,name,position&order=position', opts),
         sb('/rest/v1/groups?select=id,category_id,name,position&order=position', opts),
-        sb('/rest/v1/clips?select=id,category_id,group_id,kind,track_id,start_sec,name,position,mime_type,size_bytes&order=position', opts),
+        sb('/rest/v1/clips?select=id,category_id,group_id,kind,track_id,start_sec,length_sec,name,position,mime_type,size_bytes&order=position', opts),
         sb('/rest/v1/start_points?select=track_id,start_sec', opts),
       ]);
       const startPoints = {};
@@ -425,7 +425,7 @@
         groups: groups.map((g) => ({ id: g.id, categoryId: g.category_id, name: g.name, position: g.position })),
         clips: clips.map((c) => ({
           id: c.id, categoryId: c.category_id, groupId: c.group_id || null, name: c.name,
-          kind: c.kind || 'file', trackId: c.track_id, startSec: c.start_sec,
+          kind: c.kind || 'file', trackId: c.track_id, startSec: c.start_sec, lengthSec: c.length_sec,
           position: c.position, type: c.mime_type, size: c.size_bytes,
         })),
         startPoints,
@@ -486,7 +486,7 @@
         method: 'POST',
         body: {
           id: clip.id, category_id: clip.categoryId, group_id: clip.groupId || null, name: clip.name, position: clip.position,
-          kind: clip.kind || 'file', track_id: clip.trackId || null, start_sec: clip.startSec ?? null,
+          kind: clip.kind || 'file', track_id: clip.trackId || null, start_sec: clip.startSec ?? null, length_sec: clip.lengthSec ?? null,
           mime_type: file ? type : null, size_bytes: clip.size || 0, user_id: userId(),
         },
         headers: UPSERT,

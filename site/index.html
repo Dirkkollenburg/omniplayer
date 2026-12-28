@@ -50,6 +50,10 @@
   <header class="topbar">
     <p class="brand">Omniplayer</p>
     <div class="top-actions">
+      <label class="overlap-toggle">
+        <input id="overlap" type="checkbox">
+        <span>Overlopen</span>
+      </label>
       <label class="volume">
         <span>Volume</span>
         <input id="volume" type="range" min="0" max="1" step="0.01" value="1">
@@ -104,6 +108,14 @@
       <div class="sp-info">
         <p id="spTitle" class="sp-title"></p>
         <p id="spArtists" class="muted"></p>
+        <label for="spLength">Lengte</label>
+        <select id="spLength">
+          <option value="30" selected>30 seconden</option>
+          <option value="60">60 seconden</option>
+          <option value="90">90 seconden</option>
+          <option value="120">2 minuten</option>
+          <option value="180">3 minuten</option>
+        </select>
         <label for="spStart">Startpunt</label>
         <input id="spStart" type="range" min="0" max="0" step="1" value="0">
         <p id="spStartLabel" class="muted"></p>

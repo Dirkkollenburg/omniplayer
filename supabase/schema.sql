@@ -24,6 +24,7 @@ create table public.clips (
   kind text not null default 'file' check (kind in ('file', 'spotify')),
   track_id text,     -- alleen bij Spotify-knoppen
   start_sec int,     -- alleen bij Spotify-knoppen
+  length_sec int,    -- alleen bij Spotify-knoppen: lengte van het fragment in seconden
   name text not null,
   position int not null default 0,
   mime_type text,

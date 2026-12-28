@@ -79,14 +79,48 @@ function setPlayingState(clip, playing) {
   clip.button.setAttribute('aria-pressed', String(playing));
 }
 
-// Stopt alle fragmenten behalve `except` (alleen één fragment tegelijk)
+/* ---------- Overlopen en fade ----------
+   Standaard speelt er maar één fragment tegelijk: een nieuw fragment maakt de andere eerst zachter.
+   Met "Overlopen" aan mogen fragmenten over elkaar heen spelen. Elk fragment heeft een eigen gain-regelaar. */
+const FADE_OUT_S = 0.4;
+const FADE_IN_S = 0.3;
+const overlapEl = document.getElementById('overlap');
+overlapEl.checked = localStorage.getItem('omniplayer-overlopen') === 'aan';
+overlapEl.addEventListener('change', () => {
+  localStorage.setItem('omniplayer-overlopen', overlapEl.checked ? 'aan' : 'uit');
+});
+function overlapOn() {
+  return overlapEl.checked;
+}
+window.overlapOn = overlapOn;
+
+// Zachter maken en daarna stoppen; stopt niet als het fragment in de tussentijd weer start
+function fadeOutClip(clip) {
+  if (!clip.gain || !audioCtx) {
+    clip.audio.pause();
+    clip.audio.currentTime = 0;
+    return;
+  }
+  const now = audioCtx.currentTime;
+  const token = (clip.fadeToken = (clip.fadeToken || 0) + 1);
+  setPlayingState(clip, false); // knop meteen als gestopt tonen, het geluid zakt nog even
+  clip.gain.gain.cancelScheduledValues(now);
+  clip.gain.gain.setValueAtTime(clip.gain.gain.value, now);
+  clip.gain.gain.linearRampToValueAtTime(0, now + FADE_OUT_S);
+  setTimeout(() => {
+    if (clip.fadeToken !== token) return; // is in de tussentijd weer gestart
+    clip.audio.pause();
+    clip.audio.currentTime = 0;
+    clip.gain.gain.cancelScheduledValues(audioCtx.currentTime);
+    clip.gain.gain.setValueAtTime(1, audioCtx.currentTime);
+  }, FADE_OUT_S * 1000);
+}
+
+// Stopt alle fragmenten behalve `except` (met een korte fade)
 function stopLocalClips(except) {
   allClips().forEach((clip) => {
-    if (clip === except || !clip.audio) return;
-    if (!clip.audio.paused) {
-      clip.audio.pause();
-      clip.audio.currentTime = 0;
-    }
+    if (clip === except || !clip.audio || clip.audio.paused) return;
+    fadeOutClip(clip);
   });
 }
 
@@ -402,10 +436,14 @@ function createSpotifyClip(meta) {
   const tag = document.createElement('span');
   tag.className = 'pad-tag';
   tag.textContent = 'Spotify';
-  button.append(tag, label);
-  button.setAttribute('aria-label', `${meta.name} (Spotify, 30 seconden)`);
+  const time = document.createElement('span');
+  time.className = 'pad-time';
+  time.hidden = true;
+  button.append(tag, label, time);
+  const lengthSec = meta.lengthSec || 30;
+  button.setAttribute('aria-label', `${meta.name} (Spotify, ${lengthSec} seconden)`);
 
-  const clip = { ...meta, button, wave: null, audio: null };
+  const clip = { ...meta, lengthSec, button, wave: null, audio: null, timeEl: time };
   attachReorder(clip);
   button.addEventListener('click', () => {
     if (editMode) return openPadDialog(clip);
@@ -413,14 +451,14 @@ function createSpotifyClip(meta) {
       window.OmniSpotify.stop();
       return;
     }
-    window.OmniSpotify.play(clip.trackId, clip.startSec, clip.name)
+    window.OmniSpotify.play(clip.trackId, clip.startSec, clip.name, lengthSec)
       .catch((err) => showMessage(`Spotify: ${err.message}`));
   });
   return clip;
 }
 
 // Wordt aangeroepen vanuit het Spotify-paneel (spotify.js)
-function addSpotifyPad({ trackId, name, startSec }) {
+function addSpotifyPad({ trackId, name, startSec, lengthSec }) {
   const cat = activeCategory();
   if (!cat) return;
   const meta = {
@@ -429,6 +467,7 @@ function addSpotifyPad({ trackId, name, startSec }) {
     kind: 'spotify',
     trackId,
     startSec,
+    lengthSec: lengthSec || 30,
     name,
     position: cat.clips.reduce((max, c) => Math.max(max, c.position), -1) + 1,
     type: '',
@@ -448,7 +487,9 @@ function createClip(file, meta) {
 
   // Elk fragment gaat via de analyser, zodat de visualisatie het geluid ziet
   const source = audioCtx.createMediaElementSource(audio);
-  source.connect(analyser);
+  const gain = audioCtx.createGain(); // per fragment, voor de fade
+  source.connect(gain);
+  gain.connect(analyser);
 
   const name = meta.name;
   const button = document.createElement('button');
@@ -463,7 +504,7 @@ function createClip(file, meta) {
   label.textContent = name;
   button.append(wave, label);
 
-  const clip = { ...meta, url, audio, source, button, wave, peaks: null };
+  const clip = { ...meta, url, audio, source, gain, button, wave, peaks: null };
   attachReorder(clip);
 
   // Golfvorm berekenen op de achtergrond; het afspelen werkt ook zonder golfvorm
@@ -479,8 +520,17 @@ function createClip(file, meta) {
   audio.addEventListener('play', () => {
     activeClip = clip;
     setPlayingState(clip, true);
-    stopLocalClips(clip);
-    if (window.OmniSpotify && window.OmniSpotify.playingId()) window.OmniSpotify.stop();
+    clip.fadeToken = (clip.fadeToken || 0) + 1; // breekt een lopende fade-out af
+    if (clip.gain && audioCtx) {
+      const now = audioCtx.currentTime;
+      clip.gain.gain.cancelScheduledValues(now);
+      clip.gain.gain.setValueAtTime(0, now);
+      clip.gain.gain.linearRampToValueAtTime(1, now + FADE_IN_S);
+    }
+    if (!overlapOn()) {
+      stopLocalClips(clip);
+      if (window.OmniSpotify && window.OmniSpotify.playingId()) window.OmniSpotify.stop();
+    }
   });
   audio.addEventListener('pause', () => {
     setPlayingState(clip, false);
@@ -937,6 +987,19 @@ function watchSpotify() {
   window.OmniSpotify.onPlayingChange((trackId) => {
     allClips().filter(isSpotify).forEach((clip) => setPlayingState(clip, clip.trackId === trackId));
   });
+  // Resterende tijd op de knop van het fragment dat nu speelt
+  window.OmniSpotify.onRemaining((trackId, left) => {
+    allClips().filter(isSpotify).forEach((clip) => {
+      const show = left !== null && clip.trackId === trackId;
+      clip.timeEl.hidden = !show;
+      if (show) clip.timeEl.textContent = `nog ${fmtLeft(left)}`;
+    });
+  });
+}
+
+function fmtLeft(sec) {
+  const s = Math.ceil(sec);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
 render();

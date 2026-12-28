@@ -649,3 +649,30 @@ button.danger:hover { background: #913434; }
 }
 .waves-view .group-pads { grid-template-columns: 1fr; gap: 10px; }
 .group-empty { grid-column: 1 / -1; color: var(--muted); margin: 0; font-size: 13px; }
+
+/* Overlopen-schakelaar in de kop */
+.overlap-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+  user-select: none;
+}
+.overlap-toggle input {
+  width: 1.1rem;
+  height: 1.1rem;
+  accent-color: var(--amber);
+  cursor: pointer;
+}
+
+/* Resterende tijd op een Spotify-knop */
+.pad .pad-time {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+.pad .pad-time[hidden] {
+  display: none;
+}
