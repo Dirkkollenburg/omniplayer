@@ -47,6 +47,9 @@ const spAddPad = document.getElementById('spAddPad');
 
 let player = null;
 let deviceId = null;
+let wasReady = false;      // de speler is op deze pagina al eens verbonden geweest
+let reconnecting = null;   // loopt er al een herverbinding, dan wacht iedereen op dezelfde
+let onReady = null;        // aangeroepen zodra de speler (weer) verbonden is
 let sdkReady = false;
 let selected = null;
 let stopTimer = null;
@@ -212,7 +215,11 @@ async function spotifyApi(path, options = {}) {
       'Content-Type': 'application/json',
     },
   });
-  if (!res.ok) throw new Error(`Spotify-fout (${res.status})`);
+  if (!res.ok) {
+    const err = new Error(`Spotify-fout (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
   // Bij pauzeren en afspelen komt soms geen JSON terug (of niets). Dat is geen fout: lees eerst de tekst.
   const text = await res.text();
   if (!text) return null;
@@ -238,9 +245,12 @@ function ensurePlayer() {
 
   player.addListener('ready', ({ device_id }) => {
     deviceId = device_id;
+    wasReady = true;
+    if (onReady) onReady();
     setStatus('Verbonden. Zoek een liedje om te beginnen.');
   });
-  player.addListener('not_ready', () => {
+  player.addListener('not_ready', ({ device_id }) => {
+    if (device_id !== deviceId) return; // late melding over een eerdere verbinding
     deviceId = null;
     setStatus('Speler is offline. Probeer het opnieuw.');
   });
@@ -260,6 +270,23 @@ function ensurePlayer() {
   );
 
   player.connect();
+}
+
+// Spotify kan de speler vergeten als de pagina lang openstaat of de computer heeft geslapen. Het apparaat-id
+// geeft dan een 404. Opnieuw verbinden levert een geldig id op.
+function reconnectPlayer() {
+  if (!reconnecting) {
+    setStatus('Verbinding met Spotify herstellen...');
+    reconnecting = new Promise((resolve, reject) => {
+      const fail = () => reject(new Error('De verbinding met Spotify is verbroken. Herlaad de pagina.'));
+      const timer = setTimeout(fail, 10000);
+      onReady = () => { clearTimeout(timer); resolve(); };
+      deviceId = null;
+      player.disconnect();
+      player.connect().then((ok) => { if (!ok) fail(); }, fail);
+    }).finally(() => { onReady = null; reconnecting = null; });
+  }
+  return reconnecting;
 }
 
 window.onSpotifyWebPlaybackSDKReady = () => {
@@ -429,15 +456,18 @@ async function finishClip() {
 }
 
 async function pausePlayer() {
+  if (!deviceId) return;
   try {
     await spotifyApi(`/me/player/pause?device_id=${deviceId}`, { method: 'PUT' });
   } catch (err) {
+    // Spotify kent de speler niet meer: dan rechtstreeks in de browser pauzeren
+    if (err.status === 404) return player.pause().catch(() => {});
     setStatus(err.message);
   }
 }
 
 async function playClip(track, startMs, lengthSec = lengthSelect(), onEnd = null) {
-  if (!deviceId) throw new Error('Speler is nog niet verbonden. Wacht even.');
+  if (!deviceId && !wasReady) throw new Error('Speler is nog niet verbonden. Wacht even.');
   // Alleen één geluid tegelijk: de losse fragmenten zakken eerst weg
   if (window.stopLocalClips) window.stopLocalClips();
   const seq = ++clipSeq;
@@ -462,17 +492,38 @@ async function playClip(track, startMs, lengthSec = lengthSelect(), onEnd = null
       if (autoFade) await fadeTo(0, fadeMs());
       if (await cancelled()) return;
     }
-    // Zet de speler op dit apparaat, zonder meteen te starten
-    await spotifyApi('/me/player', {
-      method: 'PUT',
-      body: JSON.stringify({ device_ids: [deviceId], play: false }),
-    });
-    if (await cancelled()) return;
-    setVolumeNow(autoFade ? 0 : BASE_VOLUME); // met fade: begin stil
-    await spotifyApi(`/me/player/play?device_id=${deviceId}`, {
-      method: 'PUT',
-      body: JSON.stringify({ uris: [track.uri], position_ms: startMs }),
-    });
+    // Kent Spotify de speler niet (meer), dan één keer opnieuw verbinden. Een net verbonden speler
+    // is soms pas na even bekend, dus daarna nog een paar pogingen.
+    let reconnected = false;
+    for (let retries = 3; ; retries--) {
+      if (!deviceId) {
+        await reconnectPlayer();
+        reconnected = true;
+        if (await cancelled()) return;
+      }
+      try {
+        // Zet de speler op dit apparaat, zonder meteen te starten
+        await spotifyApi('/me/player', {
+          method: 'PUT',
+          body: JSON.stringify({ device_ids: [deviceId], play: false }),
+        });
+        if (await cancelled()) return;
+        setVolumeNow(autoFade ? 0 : BASE_VOLUME); // met fade: begin stil
+        await spotifyApi(`/me/player/play?device_id=${deviceId}`, {
+          method: 'PUT',
+          body: JSON.stringify({ uris: [track.uri], position_ms: startMs }),
+        });
+        break;
+      } catch (err) {
+        if (err.status !== 404) throw err;
+        if (await cancelled()) return;
+        if (retries <= 0) throw new Error('Spotify kan de speler niet vinden. Herlaad de pagina.');
+        if (!reconnected) await reconnectPlayer();
+        else await new Promise((resolve) => setTimeout(resolve, 1000));
+        reconnected = true;
+        if (await cancelled()) return;
+      }
+    }
     if (await cancelled()) return;
   } catch (err) {
     if (startingSeq === seq) startingSeq = 0;
