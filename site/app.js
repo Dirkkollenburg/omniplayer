@@ -84,10 +84,38 @@ function setPlayingState(clip, playing) {
    Elk fragment heeft een eigen gain-regelaar voor de fade. */
 const FADE_OUT_S = 0.4;
 const FADE_IN_S = 0.3;
+const MIN_END_FADE_S = 1.5; // kortere geluiden (jingles) krijgen geen fade aan het einde
+
+// Schakelaar "Auto fade": geldt ook voor Spotify (spotify.js leest autoFade). Uit = nergens een fade.
+const AUTO_FADE_KEY = 'omniplayer-auto-fade';
+const autoFadeBtn = document.getElementById('autoFade');
+let autoFade = localStorage.getItem(AUTO_FADE_KEY) !== 'uit';
+autoFadeBtn.setAttribute('aria-pressed', String(autoFade));
+autoFadeBtn.addEventListener('click', () => {
+  autoFade = !autoFade;
+  localStorage.setItem(AUTO_FADE_KEY, autoFade ? 'aan' : 'uit');
+  autoFadeBtn.setAttribute('aria-pressed', String(autoFade));
+});
+
+// Bijna afgelopen: de laatste FADE_OUT_S seconden zachter maken
+function fadeAtEnd(clip) {
+  const { duration, currentTime, paused } = clip.audio;
+  if (!autoFade || clip.fading || clip.endFade || paused) return;
+  if (!isFinite(duration) || duration < MIN_END_FADE_S) return;
+  const left = duration - currentTime;
+  if (left > FADE_OUT_S + 0.4) return; // timeupdate komt ongeveer elke kwartseconde
+  clip.endFade = true;
+  const now = audioCtx.currentTime;
+  const g = clip.gain.gain;
+  g.cancelScheduledValues(now);
+  g.setValueAtTime(g.value, now);
+  g.setValueAtTime(g.value, now + Math.max(0, left - FADE_OUT_S));
+  g.linearRampToValueAtTime(0, now + left);
+}
 
 // Zachter maken en daarna stoppen; stopt niet als het fragment in de tussentijd weer start
 function fadeOutClip(clip) {
-  if (!clip.gain || !audioCtx) {
+  if (!autoFade || !clip.gain || !audioCtx) {
     clip.audio.pause();
     clip.audio.currentTime = 0;
     return;
@@ -526,11 +554,20 @@ function createClip(file, meta) {
     if (clip.gain && audioCtx) {
       const now = audioCtx.currentTime;
       clip.gain.gain.cancelScheduledValues(now);
-      clip.gain.gain.setValueAtTime(0, now);
-      clip.gain.gain.linearRampToValueAtTime(1, now + FADE_IN_S);
+      clip.endFade = false;
+      clip.gain.gain.setValueAtTime(autoFade ? 0 : 1, now);
+      if (autoFade) clip.gain.gain.linearRampToValueAtTime(1, now + FADE_IN_S);
     }
     stopLocalClips(clip);
     if (window.OmniSpotify) window.OmniSpotify.stop();
+  });
+  audio.addEventListener('timeupdate', () => fadeAtEnd(clip));
+  // Teruggesprongen tijdens de fade aan het einde: weer op vol volume
+  audio.addEventListener('seeking', () => {
+    if (!clip.endFade || clip.fading || audio.paused) return;
+    clip.endFade = false;
+    gain.gain.cancelScheduledValues(audioCtx.currentTime);
+    gain.gain.setValueAtTime(1, audioCtx.currentTime);
   });
   audio.addEventListener('pause', () => {
     setPlayingState(clip, false);
@@ -648,9 +685,8 @@ function toggleClip(clip) {
   if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
 
   if (!clip.audio.paused) {
+    if (!clip.fading) return fadeOutClip(clip); // speelde nog; zakte hij al weg, dan opnieuw starten
     clip.audio.pause();
-    clip.audio.currentTime = 0;
-    if (!clip.fading) return; // speelde nog; zakte hij al weg, dan opnieuw starten
   }
   clip.audio.currentTime = 0;
   clip.audio.play().catch((err) => {
@@ -691,11 +727,7 @@ function playNext(clip) {
 }
 
 function stopAll() {
-  allClips().forEach((clip) => {
-    if (!clip.audio) return;
-    clip.audio.pause();
-    clip.audio.currentTime = 0;
-  });
+  stopLocalClips();
   if (window.OmniSpotify) window.OmniSpotify.stop();
 }
 
