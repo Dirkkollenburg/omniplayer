@@ -12,7 +12,7 @@ const SCOPES = [
   'user-modify-playback-state',
   'user-read-playback-state',
 ].join(' ');
-const FADE_MS = 400; // fade in en fade out bij een Spotify-fragment
+const fadeMs = () => (autoFade ? 400 : 0); // fade in en uit; autoFade is de schakelaar in app.js
 const BASE_VOLUME = 0.8;
 const lengthSelect = () => Number(document.getElementById('spLength').value) || 30;
 const remainingListeners = [];
@@ -414,7 +414,7 @@ function stopCountdown() {
 // Vlak voor het einde faden en daarna stoppen; de aftelling loopt gelijk mee
 function scheduleEnd(trackId, lengthMs) {
   clearTimeout(stopTimer);
-  stopTimer = setTimeout(finishClip, Math.max(0, lengthMs - FADE_MS));
+  stopTimer = setTimeout(finishClip, Math.max(0, lengthMs - fadeMs()));
   startCountdown(trackId, lengthMs);
 }
 
@@ -459,7 +459,7 @@ async function playClip(track, startMs, lengthSec = lengthSelect(), onEnd = null
       clearTimeout(stopTimer);
       setPlaying(null);
       stopCountdown();
-      await fadeTo(0, FADE_MS);
+      if (autoFade) await fadeTo(0, fadeMs());
       if (await cancelled()) return;
     }
     // Zet de speler op dit apparaat, zonder meteen te starten
@@ -468,7 +468,7 @@ async function playClip(track, startMs, lengthSec = lengthSelect(), onEnd = null
       body: JSON.stringify({ device_ids: [deviceId], play: false }),
     });
     if (await cancelled()) return;
-    setVolumeNow(0); // begin stil, dan fade in
+    setVolumeNow(autoFade ? 0 : BASE_VOLUME); // met fade: begin stil
     await spotifyApi(`/me/player/play?device_id=${deviceId}`, {
       method: 'PUT',
       body: JSON.stringify({ uris: [track.uri], position_ms: startMs }),
@@ -481,7 +481,7 @@ async function playClip(track, startMs, lengthSec = lengthSelect(), onEnd = null
   startingSeq = 0;
   setPlaying(track.id);
   onClipEnd = onEnd;
-  fadeTo(BASE_VOLUME, FADE_MS);
+  fadeTo(BASE_VOLUME, fadeMs());
   scheduleEnd(track.id, lengthSec * 1000);
   setStatus(`Speelt "${track.name}" (${lengthSec} seconden).`);
 }
@@ -495,7 +495,8 @@ async function stopClip(opts = {}) {
   setPlaying(null);
   stopCountdown();
   if (!deviceId || !wasPlaying) return;
-  if (opts.fade) await fadeTo(0, FADE_MS);
+  if (opts.fade && autoFade) await fadeTo(0, fadeMs());
+  else setVolumeNow(0); // meteen stil; pauzeren duurt even
   if (seq !== clipSeq) return; // er is in de tussentijd een nieuw fragment gestart: niet pauzeren
   await pausePlayer();
 }
