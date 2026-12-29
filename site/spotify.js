@@ -21,6 +21,7 @@ let clipEndAt = 0;         // klokmoment (ms) waarop het fragment eindigt
 let clipTrackId = null;
 let clipSeq = 0;           // telt op bij elke start of stop; een oudere actie herkent zo dat hij verlopen is
 let startingSeq = 0;       // het fragment dat nu aan het starten is (0 = geen)
+let onClipEnd = null;      // aangeroepen als het lopende fragment is uitgespeeld, niet bij zelf stoppen
 let fadeSeq = 0;           // idem voor fades: een nieuwe fade breekt de vorige af
 let volumeNow = BASE_VOLUME;
 const TOKEN_KEY = 'omniplayer-spotify-token';
@@ -413,8 +414,18 @@ function stopCountdown() {
 // Vlak voor het einde faden en daarna stoppen; de aftelling loopt gelijk mee
 function scheduleEnd(trackId, lengthMs) {
   clearTimeout(stopTimer);
-  stopTimer = setTimeout(() => stopClip({ fade: true }), Math.max(0, lengthMs - FADE_MS));
+  stopTimer = setTimeout(finishClip, Math.max(0, lengthMs - FADE_MS));
   startCountdown(trackId, lengthMs);
+}
+
+// Het fragment is uitgespeeld (niet door de gebruiker gestopt): stoppen en dat daarna melden
+async function finishClip() {
+  const done = onClipEnd;
+  await stopClip({ fade: true, finished: true });
+  // Is er intussen gestopt of iets anders gestart, dan is onClipEnd gewist of vervangen
+  if (!done || onClipEnd !== done) return;
+  onClipEnd = null;
+  done();
 }
 
 async function pausePlayer() {
@@ -425,12 +436,13 @@ async function pausePlayer() {
   }
 }
 
-async function playClip(track, startMs, lengthSec = lengthSelect()) {
+async function playClip(track, startMs, lengthSec = lengthSelect(), onEnd = null) {
   if (!deviceId) throw new Error('Speler is nog niet verbonden. Wacht even.');
   // Alleen één geluid tegelijk: de losse fragmenten zakken eerst weg
   if (window.stopLocalClips) window.stopLocalClips();
   const seq = ++clipSeq;
   startingSeq = seq;
+  onClipEnd = null;
   // Gestopt terwijl het starten nog liep: alsnog pauzeren, behalve als een nieuwer fragment het overneemt
   const cancelled = async () => {
     if (seq === clipSeq) return false;
@@ -468,12 +480,14 @@ async function playClip(track, startMs, lengthSec = lengthSelect()) {
   }
   startingSeq = 0;
   setPlaying(track.id);
+  onClipEnd = onEnd;
   fadeTo(BASE_VOLUME, FADE_MS);
   scheduleEnd(track.id, lengthSec * 1000);
   setStatus(`Speelt "${track.name}" (${lengthSec} seconden).`);
 }
 
 async function stopClip(opts = {}) {
+  if (!opts.finished) onClipEnd = null; // zelf gestopt: niet automatisch doorlopen
   if (!playingId && !startingSeq) return;
   const seq = ++clipSeq; // breekt ook een start af die nog loopt
   clearTimeout(stopTimer);
@@ -509,7 +523,8 @@ spAddPad.addEventListener('click', () => {
 
 window.OmniSpotify = {
   // Speelt het fragment vanaf het opgeslagen startpunt (of startSec), net zo lang als de gekozen lengte
-  play(trackId, startSec, name, lengthSec = 30) {
+  // onEnd wordt alleen aangeroepen als het fragment helemaal is uitgespeeld
+  play(trackId, startSec, name, lengthSec = 30, onEnd = null) {
     if (!isLoggedIn()) {
       spPanel.hidden = false;
       spToggle.setAttribute('aria-expanded', 'true');
@@ -518,7 +533,7 @@ window.OmniSpotify = {
     }
     const start = startPoints[trackId] != null ? startPoints[trackId] : startSec;
     const track = { id: trackId, uri: `spotify:track:${trackId}`, name };
-    return playClip(track, start * 1000, lengthSec);
+    return playClip(track, start * 1000, lengthSec, onEnd);
   },
   stop: () => stopClip({ fade: true }),
   playingId: () => playingId,
