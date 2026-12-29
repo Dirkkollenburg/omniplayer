@@ -448,10 +448,14 @@ function createSpotifyClip(meta) {
       window.OmniSpotify.stop();
       return;
     }
-    window.OmniSpotify.play(clip.trackId, clip.startSec, clip.name, clip.lengthSec)
-      .catch((err) => showMessage(`Spotify: ${err.message}`));
+    startSpotifyClip(clip);
   });
   return clip;
+}
+
+function startSpotifyClip(clip) {
+  window.OmniSpotify.play(clip.trackId, clip.startSec, clip.name, clip.lengthSec, () => playNext(clip))
+    .catch((err) => showMessage(`Spotify: ${err.message}`));
 }
 
 // Wordt aangeroepen vanuit het Spotify-paneel (spotify.js)
@@ -535,6 +539,7 @@ function createClip(file, meta) {
   audio.addEventListener('ended', () => {
     setPlayingState(clip, false);
     drawWave(clip);
+    if (!clip.fading) playNext(clip); // zakt hij al weg, dan is er al iets anders gestart
   });
 
   // Klik op de golfvorm (brede weergave) springt naar die plek
@@ -651,6 +656,38 @@ function toggleClip(clip) {
   clip.audio.play().catch((err) => {
     showMessage(`Afspelen mislukt: ${err.message}`);
   });
+}
+
+/* ---------- Automatisch doorlopen ----------
+   Staat dit aan, dan start na afloop van een fragment het volgende in dezelfde groep
+   (of tussen de losse knoppen). Na het laatste stopt het. Zelf stoppen start niets nieuws. */
+const AUTO_NEXT_KEY = 'omniplayer-automatisch-doorlopen';
+const autoNextBtn = document.getElementById('autoNext');
+let autoNext = localStorage.getItem(AUTO_NEXT_KEY) === 'aan';
+autoNextBtn.setAttribute('aria-pressed', String(autoNext));
+autoNextBtn.addEventListener('click', () => {
+  autoNext = !autoNext;
+  localStorage.setItem(AUTO_NEXT_KEY, autoNext ? 'aan' : 'uit');
+  autoNextBtn.setAttribute('aria-pressed', String(autoNext));
+});
+
+// Volgende fragment in de volgorde zoals op het scherm, of undefined na het laatste
+function nextClip(clip) {
+  const cat = state.categories.find((c) => c.id === clip.categoryId);
+  if (!cat) return undefined;
+  const known = new Set((cat.groups || []).map((g) => g.id));
+  const groupOf = (c) => (known.has(c.groupId) ? c.groupId : null);
+  const list = cat.clips.filter((c) => groupOf(c) === groupOf(clip));
+  const i = list.indexOf(clip);
+  return i < 0 ? undefined : list[i + 1];
+}
+
+function playNext(clip) {
+  if (!autoNext) return;
+  const next = nextClip(clip);
+  if (!next) return;
+  if (isSpotify(next)) startSpotifyClip(next);
+  else toggleClip(next);
 }
 
 function stopAll() {

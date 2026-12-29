@@ -150,6 +150,14 @@ input:focus-visible {
   flex-wrap: wrap;
 }
 
+/* Schakelaar die aan staat */
+.toggle[aria-pressed="true"] {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: #1a1407;
+}
+.toggle[aria-pressed="true"]:hover { background: var(--amber-hover); }
+
 .dropzone {
   border: 2px dashed var(--pad-line);
   border-radius: 8px;
