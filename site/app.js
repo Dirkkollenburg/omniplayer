@@ -515,6 +515,114 @@ function addSpotifyPad({ trackId, name, startSec, lengthSec }) {
   persist(OmniStore.addClip(meta, null), `Spotify-knop "${name}"`);
 }
 
+/* ---------- MP3's met wisselende samplerate ----------
+   Sommige bewerkers plakken stukken met een andere samplerate aan elkaar (bijvoorbeeld 48000 Hz muziek met
+   een stukje stilte op 44100 Hz). De browser stopt dan halverwege met een decodeerfout.
+   Zo'n bestand wordt per stuk gedecodeerd en als één WAV afgespeeld. Het opgeslagen bestand verandert niet. */
+const MP3_KBPS_V1 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
+const MP3_KBPS_V2 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0];
+
+// Leest de kop van een MP3-frame (layer 3) op plek p, of null als daar geen frame begint
+function mp3Frame(b, p) {
+  if (p + 4 > b.length || b[p] !== 0xff || (b[p + 1] & 0xe0) !== 0xe0) return null;
+  const version = (b[p + 1] >> 3) & 3; // 3 = MPEG1, 2 = MPEG2, 0 = MPEG2.5
+  const layer = (b[p + 1] >> 1) & 3; // 1 = layer 3
+  const kbps = (version === 3 ? MP3_KBPS_V1 : MP3_KBPS_V2)[b[p + 2] >> 4];
+  const rateIndex = (b[p + 2] >> 2) & 3;
+  if (version === 1 || layer !== 1 || !kbps || rateIndex === 3) return null;
+  const rate = [44100, 48000, 32000][rateIndex] / { 3: 1, 2: 2, 0: 4 }[version];
+  const padding = (b[p + 2] >> 1) & 1;
+  return {
+    size: Math.floor(((version === 3 ? 144 : 72) * kbps * 1000) / rate) + padding,
+    format: `${rate}/${b[p + 3] >> 6 === 3 ? 1 : 2}`, // samplerate en aantal kanalen
+  };
+}
+
+// Beginplekken van stukken met een andere samplerate of ander aantal kanalen; normaal is dat er één
+function mp3Parts(b) {
+  let p = 0;
+  if (b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) { // ID3-blok overslaan
+    p = 10 + ((b[6] << 21) | (b[7] << 14) | (b[8] << 7) | b[9]);
+  } else if (!mp3Frame(b, 0)) return []; // geen MP3
+  const parts = [];
+  let format = null;
+  while (p < b.length - 4) {
+    const frame = mp3Frame(b, p);
+    // Alleen een echt frame als er direct een volgend frame op volgt (of het bestand ophoudt)
+    if (!frame || (p + frame.size < b.length - 4 && !mp3Frame(b, p + frame.size))) {
+      p++;
+      continue;
+    }
+    if (frame.format !== format) {
+      parts.push(p);
+      format = frame.format;
+    }
+    p += frame.size;
+  }
+  return parts;
+}
+
+// Decodeert elk stuk apart (de browser rekent alles om naar dezelfde samplerate) en plakt ze aan elkaar
+async function joinMp3Parts(data, parts) {
+  const decoded = await Promise.all(
+    parts.map((start, i) => audioCtx.decodeAudioData(data.slice(start, parts[i + 1])))
+  );
+  const channels = Math.max(...decoded.map((d) => d.numberOfChannels));
+  const length = decoded.reduce((sum, d) => sum + d.length, 0);
+  const joined = audioCtx.createBuffer(channels, length, audioCtx.sampleRate);
+  let at = 0;
+  decoded.forEach((d) => {
+    for (let c = 0; c < channels; c++) {
+      joined.copyToChannel(d.getChannelData(Math.min(c, d.numberOfChannels - 1)), c, at);
+    }
+    at += d.length;
+  });
+  return joined;
+}
+
+// 16-bits WAV
+function toWav(buffer) {
+  const channels = buffer.numberOfChannels;
+  const bytes = buffer.length * channels * 2;
+  const view = new DataView(new ArrayBuffer(44 + bytes));
+  const text = (at, str) => [...str].forEach((ch, i) => view.setUint8(at + i, ch.charCodeAt(0)));
+  text(0, 'RIFF');
+  view.setUint32(4, 36 + bytes, true);
+  text(8, 'WAVEfmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, channels, true);
+  view.setUint32(24, buffer.sampleRate, true);
+  view.setUint32(28, buffer.sampleRate * channels * 2, true);
+  view.setUint16(32, channels * 2, true);
+  view.setUint16(34, 16, true);
+  text(36, 'data');
+  view.setUint32(40, bytes, true);
+  const data = [];
+  for (let c = 0; c < channels; c++) data.push(buffer.getChannelData(c));
+  let at = 44;
+  for (let i = 0; i < buffer.length; i++) {
+    for (let c = 0; c < channels; c++, at += 2) {
+      view.setInt16(at, Math.max(-1, Math.min(1, data[c][i])) * 32767, true);
+    }
+  }
+  return new Blob([view], { type: 'audio/wav' });
+}
+
+// Laat een fragment voortaan de herstelde versie spelen; speelt het al, dan pas zodra het stopt
+function useRepairedAudio(clip, buffer) {
+  const swap = () => {
+    clip.audio.removeEventListener('pause', swap);
+    clip.audio.removeEventListener('error', swap);
+    URL.revokeObjectURL(clip.url);
+    clip.url = URL.createObjectURL(toWav(buffer));
+    clip.audio.src = clip.url;
+  };
+  if (clip.audio.paused) return swap();
+  clip.audio.addEventListener('pause', swap);
+  clip.audio.addEventListener('error', swap);
+}
+
 function createClip(file, meta) {
   ensureAudioGraph();
 
@@ -546,12 +654,18 @@ function createClip(file, meta) {
 
   // Golfvorm berekenen op de achtergrond; het afspelen werkt ook zonder golfvorm
   file.arrayBuffer()
-    .then((data) => audioCtx.decodeAudioData(data))
+    .then(async (data) => {
+      const parts = mp3Parts(new Uint8Array(data));
+      if (parts.length < 2) return audioCtx.decodeAudioData(data);
+      const joined = await joinMp3Parts(data, parts);
+      useRepairedAudio(clip, joined);
+      return joined;
+    })
     .then((decoded) => {
       clip.peaks = computePeaks(decoded, WAVE_BARS);
       drawWave(clip);
     })
-    .catch(() => {});
+    .catch((err) => console.warn('[Omniplayer] golfvorm of herstel mislukt:', name, err));
 
   button.addEventListener('click', () => (editMode ? openPadDialog(clip) : toggleClip(clip)));
   audio.addEventListener('play', () => {
