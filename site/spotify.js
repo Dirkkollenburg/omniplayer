@@ -47,6 +47,8 @@ const spAddPad = document.getElementById('spAddPad');
 
 let player = null;
 let deviceId = null;
+let connecting = null;     // loopt er al een verbindingspoging, dan wacht iedereen op dezelfde
+let onReady = null;        // aangeroepen zodra de speler (weer) verbonden is
 let sdkReady = false;
 let selected = null;
 let stopTimer = null;
@@ -212,7 +214,11 @@ async function spotifyApi(path, options = {}) {
       'Content-Type': 'application/json',
     },
   });
-  if (!res.ok) throw new Error(`Spotify-fout (${res.status})`);
+  if (!res.ok) {
+    const err = new Error(`Spotify-fout (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
   // Bij pauzeren en afspelen komt soms geen JSON terug (of niets). Dat is geen fout: lees eerst de tekst.
   const text = await res.text();
   if (!text) return null;
@@ -238,9 +244,11 @@ function ensurePlayer() {
 
   player.addListener('ready', ({ device_id }) => {
     deviceId = device_id;
+    if (onReady) onReady();
     setStatus('Verbonden. Zoek een liedje om te beginnen.');
   });
-  player.addListener('not_ready', () => {
+  player.addListener('not_ready', ({ device_id }) => {
+    if (device_id !== deviceId) return; // late melding over een eerdere verbinding
     deviceId = null;
     setStatus('Speler is offline. Probeer het opnieuw.');
   });
@@ -259,7 +267,31 @@ function ensurePlayer() {
     }
   );
 
-  player.connect();
+  connectPlayer().catch((err) => console.error('[Omniplayer] Spotify-speler:', err.message));
+}
+
+// Verbindt de speler en wacht tot hij klaar is. Loopt er al een poging, dan geldt die.
+function connectPlayer() {
+  if (!connecting) {
+    connecting = new Promise((resolve, reject) => {
+      const fail = () => reject(new Error('Geen verbinding met Spotify. Probeer het opnieuw of herlaad de pagina.'));
+      const timer = setTimeout(fail, 10000);
+      onReady = () => { clearTimeout(timer); resolve(); };
+      player.connect().then((ok) => { if (!ok) fail(); }, fail);
+    }).finally(() => { onReady = null; connecting = null; });
+  }
+  return connecting;
+}
+
+// Spotify kan de speler vergeten als de pagina lang openstaat of de computer heeft geslapen. Het apparaat-id
+// geeft dan een 404. Opnieuw verbinden levert een geldig id op.
+function reconnectPlayer() {
+  if (!connecting) {
+    setStatus('Verbinding met Spotify herstellen...');
+    deviceId = null;
+    player.disconnect();
+  }
+  return connectPlayer();
 }
 
 window.onSpotifyWebPlaybackSDKReady = () => {
@@ -429,15 +461,19 @@ async function finishClip() {
 }
 
 async function pausePlayer() {
+  if (!deviceId) return;
   try {
     await spotifyApi(`/me/player/pause?device_id=${deviceId}`, { method: 'PUT' });
   } catch (err) {
+    // Spotify kent de speler niet meer: dan rechtstreeks in de browser pauzeren
+    if (err.status === 404) return player.pause().catch(() => {});
     setStatus(err.message);
   }
 }
 
 async function playClip(track, startMs, lengthSec = lengthSelect(), onEnd = null) {
-  if (!deviceId) throw new Error('Speler is nog niet verbonden. Wacht even.');
+  ensurePlayer();
+  if (!player) throw new Error('Speler is nog niet geladen. Wacht even of herlaad de pagina.');
   // Alleen één geluid tegelijk: de losse fragmenten zakken eerst weg
   if (window.stopLocalClips) window.stopLocalClips();
   const seq = ++clipSeq;
@@ -462,17 +498,39 @@ async function playClip(track, startMs, lengthSec = lengthSelect(), onEnd = null
       if (autoFade) await fadeTo(0, fadeMs());
       if (await cancelled()) return;
     }
-    // Zet de speler op dit apparaat, zonder meteen te starten
-    await spotifyApi('/me/player', {
-      method: 'PUT',
-      body: JSON.stringify({ device_ids: [deviceId], play: false }),
-    });
-    if (await cancelled()) return;
-    setVolumeNow(autoFade ? 0 : BASE_VOLUME); // met fade: begin stil
-    await spotifyApi(`/me/player/play?device_id=${deviceId}`, {
-      method: 'PUT',
-      body: JSON.stringify({ uris: [track.uri], position_ms: startMs }),
-    });
+    // Kent Spotify de speler niet (meer), dan één keer opnieuw verbinden. Een net verbonden speler
+    // is soms pas na even bekend, dus daarna nog een paar pogingen.
+    let reconnected = false;
+    for (let retries = 3; ; retries--) {
+      if (!deviceId) {
+        await reconnectPlayer();
+        reconnected = true;
+        if (await cancelled()) return;
+      }
+      try {
+        // Zet de speler op dit apparaat, zonder meteen te starten. Staat Spotify nergens open, dan kan dit
+        // een 404 geven omdat er niets over te zetten is. Afspelen met een apparaat-id kan dan nog wel lukken.
+        await spotifyApi('/me/player', {
+          method: 'PUT',
+          body: JSON.stringify({ device_ids: [deviceId], play: false }),
+        }).catch((err) => { if (err.status !== 404) throw err; });
+        if (await cancelled()) return;
+        setVolumeNow(autoFade ? 0 : BASE_VOLUME); // met fade: begin stil
+        await spotifyApi(`/me/player/play?device_id=${deviceId}`, {
+          method: 'PUT',
+          body: JSON.stringify({ uris: [track.uri], position_ms: startMs }),
+        });
+        break;
+      } catch (err) {
+        if (err.status !== 404) throw err;
+        if (await cancelled()) return;
+        if (retries <= 0) throw new Error('Spotify kan de speler niet vinden. Herlaad de pagina.');
+        if (!reconnected) await reconnectPlayer();
+        else await new Promise((resolve) => setTimeout(resolve, 1000));
+        reconnected = true;
+        if (await cancelled()) return;
+      }
+    }
     if (await cancelled()) return;
   } catch (err) {
     if (startingSeq === seq) startingSeq = 0;
@@ -538,6 +596,7 @@ window.OmniSpotify = {
   },
   stop: () => stopClip({ fade: true }),
   playingId: () => playingId,
+  isConnected: () => !!deviceId,
   onPlayingChange: (fn) => playingListeners.push(fn),
   onRemaining: (fn) => remainingListeners.push(fn),
 };
@@ -620,7 +679,7 @@ setTimeout(() => {
     setStatus('De Spotify-speler is geblokkeerd. Zie de melding.');
     return showBlockedDialog();
   }
-  setStatus('De Spotify-speler is nog niet verbonden. Herlaad de pagina.');
+  setStatus('De Spotify-speler is nog niet verbonden. Speel een fragment om het opnieuw te proberen.');
 }, 8000);
 
 window.addEventListener('error', (e) => console.error('[Omniplayer] fout:', e.message));
