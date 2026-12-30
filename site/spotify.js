@@ -502,11 +502,12 @@ async function playClip(track, startMs, lengthSec = lengthSelect(), onEnd = null
         if (await cancelled()) return;
       }
       try {
-        // Zet de speler op dit apparaat, zonder meteen te starten
+        // Zet de speler op dit apparaat, zonder meteen te starten. Staat Spotify nergens open, dan kan dit
+        // een 404 geven omdat er niets over te zetten is. Afspelen met een apparaat-id kan dan nog wel lukken.
         await spotifyApi('/me/player', {
           method: 'PUT',
           body: JSON.stringify({ device_ids: [deviceId], play: false }),
-        });
+        }).catch((err) => { if (err.status !== 404) throw err; });
         if (await cancelled()) return;
         setVolumeNow(autoFade ? 0 : BASE_VOLUME); // met fade: begin stil
         await spotifyApi(`/me/player/play?device_id=${deviceId}`, {
