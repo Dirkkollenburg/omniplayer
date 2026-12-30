@@ -47,8 +47,7 @@ const spAddPad = document.getElementById('spAddPad');
 
 let player = null;
 let deviceId = null;
-let wasReady = false;      // de speler is op deze pagina al eens verbonden geweest
-let reconnecting = null;   // loopt er al een herverbinding, dan wacht iedereen op dezelfde
+let connecting = null;     // loopt er al een verbindingspoging, dan wacht iedereen op dezelfde
 let onReady = null;        // aangeroepen zodra de speler (weer) verbonden is
 let sdkReady = false;
 let selected = null;
@@ -245,7 +244,6 @@ function ensurePlayer() {
 
   player.addListener('ready', ({ device_id }) => {
     deviceId = device_id;
-    wasReady = true;
     if (onReady) onReady();
     setStatus('Verbonden. Zoek een liedje om te beginnen.');
   });
@@ -269,24 +267,31 @@ function ensurePlayer() {
     }
   );
 
-  player.connect();
+  connectPlayer().catch((err) => console.error('[Omniplayer] Spotify-speler:', err.message));
+}
+
+// Verbindt de speler en wacht tot hij klaar is. Loopt er al een poging, dan geldt die.
+function connectPlayer() {
+  if (!connecting) {
+    connecting = new Promise((resolve, reject) => {
+      const fail = () => reject(new Error('Geen verbinding met Spotify. Probeer het opnieuw of herlaad de pagina.'));
+      const timer = setTimeout(fail, 10000);
+      onReady = () => { clearTimeout(timer); resolve(); };
+      player.connect().then((ok) => { if (!ok) fail(); }, fail);
+    }).finally(() => { onReady = null; connecting = null; });
+  }
+  return connecting;
 }
 
 // Spotify kan de speler vergeten als de pagina lang openstaat of de computer heeft geslapen. Het apparaat-id
 // geeft dan een 404. Opnieuw verbinden levert een geldig id op.
 function reconnectPlayer() {
-  if (!reconnecting) {
+  if (!connecting) {
     setStatus('Verbinding met Spotify herstellen...');
-    reconnecting = new Promise((resolve, reject) => {
-      const fail = () => reject(new Error('De verbinding met Spotify is verbroken. Herlaad de pagina.'));
-      const timer = setTimeout(fail, 10000);
-      onReady = () => { clearTimeout(timer); resolve(); };
-      deviceId = null;
-      player.disconnect();
-      player.connect().then((ok) => { if (!ok) fail(); }, fail);
-    }).finally(() => { onReady = null; reconnecting = null; });
+    deviceId = null;
+    player.disconnect();
   }
-  return reconnecting;
+  return connectPlayer();
 }
 
 window.onSpotifyWebPlaybackSDKReady = () => {
@@ -467,7 +472,8 @@ async function pausePlayer() {
 }
 
 async function playClip(track, startMs, lengthSec = lengthSelect(), onEnd = null) {
-  if (!deviceId && !wasReady) throw new Error('Speler is nog niet verbonden. Wacht even.');
+  ensurePlayer();
+  if (!player) throw new Error('Speler is nog niet geladen. Wacht even of herlaad de pagina.');
   // Alleen één geluid tegelijk: de losse fragmenten zakken eerst weg
   if (window.stopLocalClips) window.stopLocalClips();
   const seq = ++clipSeq;
@@ -590,6 +596,7 @@ window.OmniSpotify = {
   },
   stop: () => stopClip({ fade: true }),
   playingId: () => playingId,
+  isConnected: () => !!deviceId,
   onPlayingChange: (fn) => playingListeners.push(fn),
   onRemaining: (fn) => remainingListeners.push(fn),
 };
@@ -672,7 +679,7 @@ setTimeout(() => {
     setStatus('De Spotify-speler is geblokkeerd. Zie de melding.');
     return showBlockedDialog();
   }
-  setStatus('De Spotify-speler is nog niet verbonden. Herlaad de pagina.');
+  setStatus('De Spotify-speler is nog niet verbonden. Speel een fragment om het opnieuw te proberen.');
 }, 8000);
 
 window.addEventListener('error', (e) => console.error('[Omniplayer] fout:', e.message));

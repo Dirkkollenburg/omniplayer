@@ -68,6 +68,11 @@ function showMessage(text) {
   messageEl.textContent = text;
 }
 
+// Een oude Spotify-melding weghalen zodra er weer iets start; andere meldingen blijven staan
+function clearSpotifyMessage() {
+  if (messageEl.textContent.startsWith('Spotify:')) showMessage('');
+}
+
 function isAudio(file) {
   return file.type.startsWith('audio/') || SUPPORTED.test(file.name);
 }
@@ -482,7 +487,10 @@ function createSpotifyClip(meta) {
 }
 
 function startSpotifyClip(clip) {
+  clearSpotifyMessage();
+  if (!window.OmniSpotify.isConnected()) showMessage('Spotify: verbinden...');
   window.OmniSpotify.play(clip.trackId, clip.startSec, clip.name, clip.lengthSec, () => playNext(clip))
+    .then(clearSpotifyMessage)
     .catch((err) => showMessage(`Spotify: ${err.message}`));
 }
 
@@ -688,6 +696,7 @@ function toggleClip(clip) {
     if (!clip.fading) return fadeOutClip(clip); // speelde nog; zakte hij al weg, dan opnieuw starten
     clip.audio.pause();
   }
+  clearSpotifyMessage();
   clip.audio.currentTime = 0;
   clip.audio.play().catch((err) => {
     showMessage(`Afspelen mislukt: ${err.message}`);
@@ -1062,6 +1071,7 @@ async function loadSaved() {
 function watchSpotify() {
   if (!window.OmniSpotify) return;
   window.OmniSpotify.onPlayingChange((trackId) => {
+    if (trackId) clearSpotifyMessage();
     allClips().filter(isSpotify).forEach((clip) => setPlayingState(clip, clip.trackId === trackId));
   });
   // Resterende tijd op de knop van het fragment dat nu speelt
